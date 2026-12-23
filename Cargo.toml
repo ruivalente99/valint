@@ -1,0 +1,36 @@
+[package]
+name = "valint"
+version = "0.1.0"
+edition = "2021"
+authors = ["Rui Valente"]
+description = "Fast, configurable multi-category Swift & Xcode linter"
+license = "MIT"
+repository = "https://github.com/ruivalente99/valint"
+homepage = "https://github.com/ruivalente99/valint"
+readme = "README.md"
+keywords = ["swift", "linter", "ios", "xcode", "i18n"]
+categories = ["development-tools", "command-line-utilities"]
+
+[lib]
+name = "valint"
+path = "src/lib.rs"
+
+[[bin]]
+name = "valint"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+globset = "0.4"
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+walkdir = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+strip = true
