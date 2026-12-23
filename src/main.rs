@@ -1,6 +1,8 @@
+mod config_cli;
 mod init;
 
 use clap::{Args, Parser, Subcommand};
+use config_cli::ConfigAction;
 use console::style;
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -113,6 +115,19 @@ enum Commands {
         /// Configuration preset: standard | strict | package | minimal
         #[arg(long)]
         preset: Option<String>,
+    },
+    /// Inspect, edit, or get recommendations for .valintconfig
+    Config {
+        /// Project root directory
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+
+        /// Explicit path to .valintconfig
+        #[arg(long)]
+        config: Option<PathBuf>,
+
+        #[command(subcommand)]
+        action: Option<ConfigAction>,
     },
     /// List all available rules and default severities
     Rules {
@@ -274,6 +289,11 @@ fn main() -> ExitCode {
             yes,
             preset,
         } => init::run_init(&root, force, yes, preset.as_deref()),
+        Commands::Config {
+            root,
+            config,
+            action,
+        } => config_cli::run_config(&root, config.as_deref(), action),
         Commands::Rules { category, format } => {
             let cat_filter = match category {
                 Some(ref s) => match Category::parse(s) {

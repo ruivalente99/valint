@@ -81,7 +81,7 @@ Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-onl
 
 ```toml
 [dependencies]
-valint = { version = "0.1", default-features = false }
+valint = { version = "0.2", default-features = false }
 ```
 
 ## Quickstart
@@ -104,7 +104,7 @@ __   ____ _ | (_)_ __ | |_
  \ V / (_| || | | | | | |_
   \_/ \__,_||_|_|_| |_|\__|
 
-┌  valint v0.1.0 — Interactive setup wizard
+┌  valint v0.2.0 — Interactive setup wizard
 │
 ◇  Detected project ──────────────────────────────────────╮
 │                                                         │
@@ -167,6 +167,27 @@ valint init --yes --preset minimal      # incremental rollout configuration
 valint init --yes --force               # overwrite an existing .valintconfig
 ```
 
+## Managing Configuration & Recommendations (`valint config`)
+
+Inspect, edit, and optimize `.valintconfig` straight from the CLI — preserving comments and formatting via `toml_edit`:
+
+```sh
+valint config                                # open the interactive configuration studio (TTY)
+valint config show [--format cli|toml|json]  # display active settings and recommendation count
+valint config get swift.max_file_lines       # read the effective value of any key
+valint config set swift.max_file_lines 350   # update a setting while keeping comments
+valint config set project.sources App,Widget # CSV or JSON array syntax for list keys
+valint config unset strings.max_comment_lines
+valint config rule swift/any-view error      # override a rule or category (reset to remove)
+valint config enable design a11y             # enable one or more categories
+valint config disable numbers                # disable one or more categories
+valint config recommend                      # show prioritized project recommendations
+valint config recommend --apply              # pick & apply recommendations interactively
+valint config recommend --apply --yes        # apply all recommendations without prompting
+```
+
+Recommendations detect missing/stale paths, unconfigured `.xcstrings` catalogs & languages, `project.yml` / `.xcodeproj` files, SwiftUI vs pure SwiftPM projects, logging privacy gaps, and clean repositories ready for `project.strict = true`.
+
 ## Commands
 
 | Command | Description |
@@ -183,6 +204,7 @@ valint init --yes --force               # overwrite an existing .valintconfig
 | `valint spec` | Validate XcodeGen `project.yml` silent dropped keys, required target resources, and `PBXResourcesBuildPhase` suffixes |
 | `valint fix` | Auto-fix localization catalogs (stale markers, auto comments, `%@` twins) |
 | `valint init [-y\|--yes] [--preset <NAME>] [--force]` | Launch interactive setup wizard or generate `.valintconfig` (`standard` \| `strict` \| `package` \| `minimal`) |
+| `valint config [show\|get\|set\|unset\|rule\|enable\|disable\|recommend]` | Open interactive config studio, edit settings (preserving comments), or apply smart recommendations |
 | `valint rules [--category CAT] [--format cli\|json]` | List all rules, categories, default severities, and descriptions |
 | `valint doctor` | Validate `.valintconfig` paths, rule names, and regexes |
 

@@ -11,7 +11,9 @@ High-signal engineering guide for AI coding agents working on **valint** — a f
 | `src/lib.rs` | Crate-root rustdocs, public re-exports (`ValintEngine`, `CheckOptions`, `CheckReport`, `Config`, `DoctorIssue`, `CONFIG_FILE_NAME`, `Category`, `Diagnostic`, `RuleMeta`, `Severity`, `ALL_RULES`, `OutputFormat`, `format_diagnostics`, `FixStats`), engine orchestration |
 | `src/main.rs` | CLI entrypoint (`clap`, gated behind `cli` feature) |
 | `src/init.rs` | Interactive `valint init` setup wizard (`cli` feature, non-TTY fallback) |
+| `src/config_cli.rs` | Interactive `valint config` studio and subcommands (`cli` feature, non-TTY fallback) |
 | `src/config.rs` | `.valintconfig` TOML schema, upward discovery, `detect_project`, `InitPreset`, `InitOptions`, `render_config`, `generate_starter_config`, `validate_config` |
+| `src/config_ops.rs` | Comment-preserving `toml_edit` config editor (`get`/`set`/`unset`, rule/category toggles, `ConfigPatch`) and smart `recommend_config` engine |
 | `src/diagnostic.rs` | `Severity`, `Category`, `Diagnostic`, `RuleMeta`, `ALL_RULES`, `rule_default_severity` |
 | `src/files.rs` | Glob compilation, directory/glob matching, parallel Swift discovery & loading |
 | `src/format.rs` | Output formatters (`Cli`, `Xcode`, `Json`, `Github`, `Summary`) |
@@ -21,6 +23,7 @@ High-signal engineering guide for AI coding agents working on **valint** — a f
 | `examples/basic_check.rs` | Standalone Rust library usage example |
 | `tests/integration.rs` | End-to-end checker, lexer, suppression, and `.xcstrings` fixer tests |
 | `tests/cli_init.rs` | Project detection, preset rendering, and `valint init` CLI tests |
+| `tests/cli_config.rs` | `config_ops` comment-preserving edit/recommendation tests and `valint config` CLI tests |
 | `tests/library_api.rs` | Crate-root re-exports, `ValintEngine`, `ALL_RULES`, and formatter tests |
 | `assets/` | Brand SVGs (`icon.svg`, `banner.svg`) |
 | `.github/` | CI/Release workflows, issue forms, PR template, Dependabot config |
@@ -36,7 +39,7 @@ High-signal engineering guide for AI coding agents working on **valint** — a f
    - `// valint-disable-next-line <rule|category|all>` (next line)
    - `// valint-disable <rule|category|all>` (file level)
    - Configured `project.ignore_aliases` and `project.forbidden_ignores`
-6. **`cli` Cargo feature boundary**: `default = ["cli"]` enables CLI-only crates (`clap`, `cliclack`, `console`, `ctrlc`) and `[[bin]]` uses `required-features = ["cli"]`. Library modules (`src/lib.rs`, `src/config.rs`, `src/diagnostic.rs`, `src/format.rs`, `src/lexer.rs`, `src/files.rs`, `src/lang.rs`, `src/checkers/*`) must never import CLI-only dependencies so `cargo test --no-default-features --lib` always compiles and passes.
+6. **`cli` Cargo feature boundary**: `default = ["cli"]` enables CLI-only crates (`clap`, `cliclack`, `console`, `ctrlc`) and `[[bin]]` uses `required-features = ["cli"]`. Library modules (`src/lib.rs`, `src/config.rs`, `src/config_ops.rs`, `src/diagnostic.rs`, `src/format.rs`, `src/lexer.rs`, `src/files.rs`, `src/lang.rs`, `src/checkers/*`) must never import CLI-only dependencies so `cargo test --no-default-features --lib` always compiles and passes.
 7. **Backwards compatibility**: Keep `#[serde(default)]` on all config structs, keep existing `pub mod` exports in `src/lib.rs`, keep `generate_starter_config` working, and do not break JSON output schemas (`--format json` on `check` and `rules`).
 
 ## Verification Command Matrix

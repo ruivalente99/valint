@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! valint = { version = "0.1", default-features = false }
+//! valint = { version = "0.2", default-features = false }
 //! ```
 //!
 //! # Quickstart
@@ -86,6 +86,8 @@
 //!   `strings`, `logs`, `swift`, `numbers`, `tests`, `a11y`, and `spec`).
 //! - [`config`]: `.valintconfig` discovery, TOML schema, validation, and
 //!   starter config generation.
+//! - [`config_ops`]: Comment-preserving TOML editing and smart configuration
+//!   recommendations.
 //! - [`diagnostic`]: Core types ([`Diagnostic`], [`Category`], [`Severity`],
 //!   [`RuleMeta`]) and the full [`ALL_RULES`] registry.
 //! - [`files`]: Glob compilation, directory walking, and parallel Swift file
@@ -99,6 +101,7 @@
 
 pub mod checkers;
 pub mod config;
+pub mod config_ops;
 pub mod diagnostic;
 pub mod files;
 pub mod format;
@@ -107,6 +110,11 @@ pub mod lexer;
 
 pub use checkers::i18n::FixStats;
 pub use config::{Config, DoctorIssue, CONFIG_FILE_NAME};
+pub use config_ops::{
+    apply_config_patches, apply_recommendations, get_config_key, recommend_config,
+    set_category_enabled, set_config_key, set_rule_severity, unset_config_key, ConfigPatch,
+    Recommendation, RecommendationImpact,
+};
 pub use diagnostic::{Category, Diagnostic, RuleMeta, Severity, ALL_RULES};
 pub use format::{format_diagnostics, OutputFormat};
 
