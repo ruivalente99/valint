@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: README & Documentation
+    url: https://github.com/ruivalente99/valint#readme
+    about: Configuration guide, CLI commands, rules reference, and library usage
+  - name: Security Advisories
+    url: https://github.com/ruivalente99/valint/security/advisories/new
+    about: Privately report security vulnerabilities (do not open public issues)
+  - name: GitHub Discussions
+    url: https://github.com/ruivalente99/valint/discussions
+    about: Ask questions, share .valintconfig setups, or discuss ideas

@@ -1,0 +1,234 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 220" width="840" height="220" role="img" aria-label="valint — Fast, configurable Swift &amp; Xcode linter">
+  <title>valint — Fast, configurable Swift &amp; Xcode linter</title>
+  <defs>
+    <!-- Banner obsidian slate background -->
+    <linearGradient id="banner-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#141C29" />
+      <stop offset="48%" stop-color="#0D121B" />
+      <stop offset="100%" stop-color="#090D14" />
+    </linearGradient>
+
+    <!-- Warm radial glow behind icon mark -->
+    <radialGradient id="banner-warm-glow" cx="14.5%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#FF6B2B" stop-opacity="0.24" />
+      <stop offset="55%" stop-color="#E8462E" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#FF6B2B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle cool slate sheen on top-right -->
+    <radialGradient id="banner-cool-glow" cx="88%" cy="18%" r="42%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.07" />
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Card border -->
+    <linearGradient id="banner-border" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#475569" stop-opacity="0.9" />
+      <stop offset="32%" stop-color="#3B4252" stop-opacity="0.72" />
+      <stop offset="70%" stop-color="#1E293B" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#334155" stop-opacity="0.88" />
+    </linearGradient>
+
+    <!-- Top accent hairline -->
+    <linearGradient id="top-accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFCF6E" stop-opacity="0" />
+      <stop offset="17%" stop-color="#FF8C36" stop-opacity="0.92" />
+      <stop offset="42%" stop-color="#E8492E" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#E8492E" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Grid mask fading smoothly from right-center -->
+    <radialGradient id="banner-grid-mask-grad" cx="72%" cy="48%" r="58%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9" />
+      <stop offset="60%" stop-color="#FFFFFF" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <mask id="banner-grid-mask">
+      <rect x="0" y="0" width="840" height="220" rx="22" fill="url(#banner-grid-mask-grad)" />
+    </mask>
+
+    <clipPath id="banner-clip">
+      <rect x="1" y="1" width="838" height="218" rx="22" />
+    </clipPath>
+
+    <!-- Embedded icon definitions -->
+    <linearGradient id="ic-bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1C273A" />
+      <stop offset="55%" stop-color="#111824" />
+      <stop offset="100%" stop-color="#0A0F16" />
+    </linearGradient>
+    <radialGradient id="ic-glow" cx="50%" cy="55%" r="48%">
+      <stop offset="0%" stop-color="#FF6B2B" stop-opacity="0.32" />
+      <stop offset="60%" stop-color="#E8462E" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#FF6B2B" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ic-border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#556681" />
+      <stop offset="45%" stop-color="#2D394C" />
+      <stop offset="100%" stop-color="#1F2836" />
+    </linearGradient>
+    <linearGradient id="ic-left-leg" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FF7F3F" />
+      <stop offset="55%" stop-color="#E6462B" />
+      <stop offset="100%" stop-color="#AE221B" />
+    </linearGradient>
+    <linearGradient id="ic-fold-shadow" x1="100%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#330808" stop-opacity="0.68" />
+      <stop offset="100%" stop-color="#330808" stop-opacity="0" />
+    </linearGradient>
+    <linearGradient id="ic-right-leg" x1="88%" y1="2%" x2="12%" y2="98%">
+      <stop offset="0%" stop-color="#FFD470" />
+      <stop offset="32%" stop-color="#FF8A33" />
+      <stop offset="70%" stop-color="#F4502E" />
+      <stop offset="100%" stop-color="#D93524" />
+    </linearGradient>
+    <linearGradient id="ic-edge-hl" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4DA" stop-opacity="0.72" />
+      <stop offset="52%" stop-color="#FFD494" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#FF9A4D" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="ic-left-clip">
+      <path d="M44.19 74.61 Q40.85 67.34 48.85 67.34 L76.87 67.34 Q84.87 67.34 88.22 74.61 L121.77 147.54 Q122.60 149.36 121.51 151.03 L97.91 187.35 Q96.82 189.02 95.98 187.21 Z" />
+    </clipPath>
+    <filter id="ic-shadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#04060A" flood-opacity="0.6" />
+    </filter>
+    <filter id="card-shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#020408" flood-opacity="0.45" />
+    </filter>
+
+    <!-- Wordmark & accent gradients -->
+    <linearGradient id="wordmark-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+    <linearGradient id="dot-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFD470" />
+      <stop offset="100%" stop-color="#F04E37" />
+    </linearGradient>
+  </defs>
+
+  <!-- Base card -->
+  <rect x="1" y="1" width="838" height="218" rx="22" fill="url(#banner-bg)" />
+
+  <!-- Clipped interior background details -->
+  <g clip-path="url(#banner-clip)">
+    <g mask="url(#banner-grid-mask)" stroke="#94A3B8" stroke-opacity="0.09" stroke-width="1">
+      <line x1="28" y1="0" x2="28" y2="220" />
+      <line x1="56" y1="0" x2="56" y2="220" />
+      <line x1="84" y1="0" x2="84" y2="220" />
+      <line x1="112" y1="0" x2="112" y2="220" />
+      <line x1="140" y1="0" x2="140" y2="220" />
+      <line x1="168" y1="0" x2="168" y2="220" />
+      <line x1="196" y1="0" x2="196" y2="220" />
+      <line x1="224" y1="0" x2="224" y2="220" />
+      <line x1="252" y1="0" x2="252" y2="220" />
+      <line x1="280" y1="0" x2="280" y2="220" />
+      <line x1="308" y1="0" x2="308" y2="220" />
+      <line x1="336" y1="0" x2="336" y2="220" />
+      <line x1="364" y1="0" x2="364" y2="220" />
+      <line x1="392" y1="0" x2="392" y2="220" />
+      <line x1="420" y1="0" x2="420" y2="220" />
+      <line x1="448" y1="0" x2="448" y2="220" />
+      <line x1="476" y1="0" x2="476" y2="220" />
+      <line x1="504" y1="0" x2="504" y2="220" />
+      <line x1="532" y1="0" x2="532" y2="220" />
+      <line x1="560" y1="0" x2="560" y2="220" />
+      <line x1="588" y1="0" x2="588" y2="220" />
+      <line x1="616" y1="0" x2="616" y2="220" />
+      <line x1="644" y1="0" x2="644" y2="220" />
+      <line x1="672" y1="0" x2="672" y2="220" />
+      <line x1="700" y1="0" x2="700" y2="220" />
+      <line x1="728" y1="0" x2="728" y2="220" />
+      <line x1="756" y1="0" x2="756" y2="220" />
+      <line x1="784" y1="0" x2="784" y2="220" />
+      <line x1="812" y1="0" x2="812" y2="220" />
+      <line x1="0" y1="28" x2="840" y2="28" />
+      <line x1="0" y1="56" x2="840" y2="56" />
+      <line x1="0" y1="84" x2="840" y2="84" />
+      <line x1="0" y1="112" x2="840" y2="112" />
+      <line x1="0" y1="140" x2="840" y2="140" />
+      <line x1="0" y1="168" x2="840" y2="168" />
+      <line x1="0" y1="196" x2="840" y2="196" />
+    </g>
+
+    <rect x="1" y="1" width="838" height="218" fill="url(#banner-warm-glow)" />
+    <rect x="1" y="1" width="838" height="218" fill="url(#banner-cool-glow)" />
+    <rect x="1" y="1" width="838" height="2" fill="url(#top-accent)" />
+
+    <!-- Right-side minimalist lint-check terminal card -->
+    <g transform="translate(610, 48)" filter="url(#card-shadow)">
+      <rect x="0" y="0" width="186" height="124" rx="14" fill="#111926" fill-opacity="0.74" stroke="#334155" stroke-opacity="0.78" stroke-width="1" />
+      <circle cx="18" cy="17.5" r="3" fill="#475569" />
+      <circle cx="29" cy="17.5" r="3" fill="#475569" />
+      <circle cx="40" cy="17.5" r="3" fill="#475569" />
+      <text x="56" y="21" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="10.5" fill="#64748B">valint check</text>
+      <line x1="0" y1="33" x2="186" y2="33" stroke="#1E293B" stroke-width="1" />
+
+      <circle cx="20" cy="54" r="3.5" fill="#34D399" />
+      <rect x="34" y="50.5" width="46" height="7" rx="3.5" fill="#64748B" fill-opacity="0.45" />
+      <rect x="88" y="50.5" width="54" height="7" rx="3.5" fill="#334155" fill-opacity="0.65" />
+      <rect x="152" y="50.5" width="18" height="7" rx="3.5" fill="#34D399" fill-opacity="0.38" />
+
+      <circle cx="20" cy="76" r="3.5" fill="#FF8A33" />
+      <rect x="34" y="72.5" width="38" height="7" rx="3.5" fill="#64748B" fill-opacity="0.45" />
+      <rect x="80" y="72.5" width="62" height="7" rx="3.5" fill="#334155" fill-opacity="0.65" />
+      <rect x="152" y="72.5" width="18" height="7" rx="3.5" fill="#FF8A33" fill-opacity="0.38" />
+
+      <circle cx="20" cy="98" r="3.5" fill="#34D399" />
+      <rect x="34" y="94.5" width="58" height="7" rx="3.5" fill="#64748B" fill-opacity="0.45" />
+      <rect x="100" y="94.5" width="38" height="7" rx="3.5" fill="#334155" fill-opacity="0.65" />
+      <rect x="152" y="94.5" width="18" height="7" rx="3.5" fill="#34D399" fill-opacity="0.38" />
+    </g>
+  </g>
+
+  <!-- Inner hairline rim & outer border -->
+  <rect x="2.5" y="2.5" width="835" height="215" rx="20.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1" />
+  <rect x="1" y="1" width="838" height="218" rx="22" fill="none" stroke="url(#banner-border)" stroke-width="1.5" />
+
+  <!-- Left Icon Mark (124x124 centered vertically at x=46, y=48) -->
+  <g transform="translate(46, 48) scale(0.484375)">
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#ic-bg-grad)" />
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#ic-glow)" />
+    <rect x="11" y="11" width="234" height="234" rx="51" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5" />
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="none" stroke="url(#ic-border-grad)" stroke-width="3.2" />
+
+    <g filter="url(#ic-shadow)">
+      <path d="M44.19 74.61 Q40.85 67.34 48.85 67.34 L76.87 67.34 Q84.87 67.34 88.22 74.61 L121.77 147.54 Q122.60 149.36 121.51 151.03 L97.91 187.35 Q96.82 189.02 95.98 187.21 Z" fill="url(#ic-left-leg)" />
+      <g clip-path="url(#ic-left-clip)">
+        <path d="M94.63 174.04 L120.41 134.38 L105.35 111.85 L79.57 151.51 Z" fill="url(#ic-fold-shadow)" />
+      </g>
+      <path d="M163.09 54.05 Q167.45 47.34 175.45 47.34 L207.15 47.34 Q215.15 47.34 210.79 54.05 L116.41 199.25 Q107.69 212.66 101.01 198.13 L92.10 178.77 Q87.92 169.68 93.37 161.30 Z" fill="url(#ic-right-leg)" />
+      <line x1="98.49" y1="157.47" x2="162.75" y2="58.60"
+            stroke="url(#ic-edge-hl)" stroke-width="2.4" stroke-linecap="round" />
+    </g>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <g transform="translate(198, 0)">
+    <text x="0" y="106"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
+          font-size="72"
+          font-weight="700"
+          letter-spacing="-2.6"
+          fill="url(#wordmark-grad)">valint<tspan fill="url(#dot-grad)" dx="1">.</tspan></text>
+
+    <text x="2" y="139"
+          font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif"
+          font-size="19.5"
+          font-weight="400"
+          letter-spacing="-0.2"
+          fill="#94A3B8">Fast, configurable Swift &amp; Xcode linter</text>
+
+    <g transform="translate(2, 160)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="12" font-weight="500">
+      <rect x="0" y="0" width="90" height="24" rx="12" fill="#1E293B" fill-opacity="0.72" stroke="#334155" stroke-width="1" />
+      <text x="45" y="16" text-anchor="middle" fill="#CBD5E1">.valintconfig</text>
+
+      <rect x="98" y="0" width="76" height="24" rx="12" fill="#1E293B" fill-opacity="0.72" stroke="#334155" stroke-width="1" />
+      <text x="136" y="16" text-anchor="middle" fill="#CBD5E1">.xcstrings</text>
+
+      <rect x="182" y="0" width="84" height="24" rx="12" fill="#1E293B" fill-opacity="0.72" stroke="#334155" stroke-width="1" />
+      <text x="224" y="16" text-anchor="middle" fill="#CBD5E1">Rust &amp; CLI</text>
+    </g>
+  </g>
+</svg>

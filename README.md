@@ -1,17 +1,50 @@
-# valint
+<div align="center">
+  <img src="assets/banner.svg" alt="valint — Fast, configurable Swift & Xcode linter" width="760" />
 
-Fast, lightweight, configurable multi-category Swift & Xcode linter and Rust library — driven by `.valintconfig` (TOML).
+  <p><strong>Fast, lightweight, configurable multi-category Swift &amp; Xcode linter and Rust library.</strong></p>
 
-## Features
+  <p>
+    <a href="https://github.com/ruivalente99/valint/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ruivalente99/valint/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white" alt="CI" /></a>
+    <a href="https://github.com/ruivalente99/valint/releases"><img src="https://img.shields.io/github/v/release/ruivalente99/valint?label=release&color=F05138" alt="Release" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT" /></a>
+    <img src="https://img.shields.io/badge/rust-1.82%2B-orange?logo=rust&logoColor=white" alt="Rust MSRV 1.82+" />
+    <img src="https://img.shields.io/badge/Swift_%26_Xcode-ready-F05138?logo=swift&logoColor=white" alt="Swift & Xcode" />
+  </p>
 
-- **Fast & lightweight**: single-pass Swift lexer + parallel scanning with `rayon`, zero async runtime.
+  <p>
+    <a href="#installation">Install</a> •
+    <a href="#interactive-setup-valint-init">Setup Wizard</a> •
+    <a href="#commands">Commands</a> •
+    <a href="#configuration-valintconfig">Configuration</a> •
+    <a href="#rules-reference">Rules (55)</a> •
+    <a href="#rust-library-api">Library API</a> •
+    <a href="#contributing--community">Contributing</a>
+  </p>
+</div>
+
+---
+
+## Why valint?
+
+Most Swift linters stop at formatting and style. **`valint`** catches the real shipping bugs across iOS, macOS, and SwiftPM projects in milliseconds — driven by a single `.valintconfig` TOML file:
+
+- **Fast & lightweight**: single-pass Swift lexer + parallel scanning via `rayon`, with zero async runtime.
 - **Accurate Swift lexing**: handles `//`, nested `/* /* */ */`, raw strings `#"..."#`, multiline `"""..."""`, nested interpolations `\(...)` (including inner quotes like `?? ""`), regex literals `/.../`, and numeric literals (`0x`, `0b`, `0o`, underscores, scientific).
 - **9 categories / 55 rules**: design tokens, `.xcstrings` localization catalogs, hardcoded strings & comment language, logging hygiene, Swift/SwiftUI best practices, magic numbers, test quality, accessibility heuristics, and XcodeGen project specs.
-- **Auto-fixer**: `valint fix` cleans `.xcstrings` catalogs (auto comments, live `stale` markers, `%@` twins synced from `%lld` plural/unit entries) while preserving Xcode's exact JSON formatting (`" : "`, 2-space indent, sorted keys).
-- **Generic & configurable**: override any rule or category severity (`error` / `warn` / `info` / `off`) in `.valintconfig`, configure custom ignore aliases, and ban specific ignore markers.
+- **Exact `.xcstrings` auto-fixer**: `valint fix` cleans auto comments, removes live `stale` markers, and syncs `%@` twins from `%lld` plural/unit entries while preserving Xcode's exact JSON formatting (`" : "`, 2-space indent, sorted keys).
+- **Generic & configurable**: override any rule or category severity (`error` / `warn` / `info` / `off`) in `.valintconfig`, configure legacy ignore aliases, and ban specific suppression markers.
 - **Multiple output formats**: `cli`, `xcode`, `json`, `github`, and `summary`.
+- **CLI + minimal Rust library**: disable the default `cli` feature to embed `valint` without pulling CLI dependencies.
 
 ## Installation
+
+### CLI (via Cargo)
+
+From Git:
+
+```sh
+cargo install --git https://github.com/ruivalente99/valint
+```
 
 From a local checkout:
 
@@ -19,10 +52,21 @@ From a local checkout:
 cargo install --path .
 ```
 
-From Git:
+### Prebuilt Binaries (GitHub Releases)
+
+Download the latest archive from [GitHub Releases](https://github.com/ruivalente99/valint/releases):
+
+- **macOS (Apple Silicon / arm64)**: `valint-macos-arm64.tar.gz`
+- **macOS (Intel / x86_64)**: `valint-macos-x86_64.tar.gz`
+- **Linux (arm64)**: `valint-linux-arm64.tar.gz`
+- **Linux (x86_64)**: `valint-linux-x86_64.tar.gz`
+
+Each release also includes `SHA256SUMS.txt` so you can verify downloads before extracting:
 
 ```sh
-cargo install --git https://github.com/ruivalente99/valint
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+tar -xzf valint-macos-arm64.tar.gz
+sudo mv valint /usr/local/bin/
 ```
 
 Verify installation:
@@ -31,13 +75,96 @@ Verify installation:
 valint --version
 ```
 
+### Rust Library
+
+Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-only dependencies (`clap`, `cliclack`, `console`, `ctrlc`):
+
+```toml
+[dependencies]
+valint = { version = "0.1", default-features = false }
+```
+
 ## Quickstart
 
 ```sh
-valint init     # generate a starter .valintconfig (auto-detects Swift dirs, .xcstrings, project.yml)
+valint init     # launch the interactive setup wizard (or pass --yes for CI/defaults)
 valint doctor   # validate .valintconfig paths, rule names, and regexes
 valint check    # run all enabled categories
 valint fix      # auto-fix localization catalogs
+```
+
+## Interactive Setup (`valint init`)
+
+Running `valint init` in a terminal launches an interactive wizard that inspects your project layout — detecting Swift source directories, `Packages/*/Sources`, test directories, `.xcstrings` catalogs and their languages, `Package.swift`, `project.yml`, and `*.xcodeproj` — and writes a clean, validated `.valintconfig`.
+
+```text
+             _ _       _
+__   ____ _ | (_)_ __ | |_
+\ \ / / _` || | | '_ \| __|
+ \ V / (_| || | | | | | |_
+  \_/ \__,_||_|_|_| |_|\__|
+
+┌  valint v0.1.0 — Interactive setup wizard
+│
+◇  Detected project ──────────────────────────────────────╮
+│                                                         │
+│  Sources:     App                                       │
+│  Tests:       Tests                                     │
+│  Catalogs:    App/Resources/Localizable.xcstrings (1)   │
+│  Languages:   en, pt                                    │
+│  Project:     project.yml                               │
+├─────────────────────────────────────────────────────────╯
+│
+◇  Choose a setup preset
+│  Standard (recommended)
+│
+◇  Source paths (comma-separated)
+│  App
+│
+◇  Test paths (comma-separated, leave blank for none)
+│  Tests
+│
+◇  Optional extras
+│  Show Xcode Build Phase snippet
+│
+◆  Wrote /path/to/.valintconfig
+│
+◆  Doctor check passed — configuration is valid
+│
+◇  Next steps ──────────────────────────────────────────╮
+│                                                       │
+│  valint check    Run all enabled checks               │
+│  valint doctor   Validate config & referenced paths   │
+│  valint rules    Browse all available rules           │
+│  valint fix      Auto-fix .xcstrings catalogs         │
+├───────────────────────────────────────────────────────╯
+│
+└  All set! Configured .valintconfig successfully.
+```
+
+Named presets (`Standard`, `Strict`, `Swift Package`, `Minimal`) run a fast path (preset → source & test paths → optional extras → write & doctor check). Choosing **Custom** walks through full customization of lint categories, strict mode, and localization languages as well.
+
+The wizard also offers optional extras (`Generate GitHub Actions workflow (.github/workflows/valint.yml)` and `Show Xcode Build Phase snippet`), handles `Esc` / `Ctrl+C` cancellation cleanly (restoring the terminal cursor and exiting with code `130`), respects `NO_COLOR`, and falls back to non-interactive mode when stdin/stdout are not TTYs.
+
+### Presets
+
+| Preset | `strict` | Best for | Behavior |
+| --- | --- | --- | --- |
+| `standard` | `false` | Most iOS / macOS apps | Enables all detected categories with balanced defaults |
+| `strict` | `true` | Mature apps & strict CI | Enables all detected categories, sets `strict = true`, escalates `swift/any-view` and `swift/force-unwrap` to `error`, and `numbers/magic-number` to `warn` |
+| `package` | `false` | SwiftPM libraries (`Package.swift`) | Enables `swift`, `logs`, `numbers`, `tests`, `strings`; disables `design`, `a11y`, `spec` (and `i18n` unless catalogs exist) |
+| `minimal` | `false` | Gradual adoption | Enables `swift`, `logs`, `tests`; disables `design`, `numbers`, `a11y`, `spec`, `strings` (and `i18n` unless catalogs exist) |
+
+### Non-Interactive Usage
+
+Use `--yes` (`-y`) and `--preset` for scripts or headless setups:
+
+```sh
+valint init --yes                       # auto-detected layout with Standard preset
+valint init --yes --preset strict       # strict app configuration
+valint init --yes --preset package      # SwiftPM package configuration
+valint init --yes --preset minimal      # incremental rollout configuration
+valint init --yes --force               # overwrite an existing .valintconfig
 ```
 
 ## Commands
@@ -55,7 +182,7 @@ valint fix      # auto-fix localization catalogs
 | `valint a11y [PATHS...]` | Check unlocalized `.accessibilityLabel`, silent charts, unmasked sensitive values, per-view dependency rules, fixed fonts |
 | `valint spec` | Validate XcodeGen `project.yml` silent dropped keys, required target resources, and `PBXResourcesBuildPhase` suffixes |
 | `valint fix` | Auto-fix localization catalogs (stale markers, auto comments, `%@` twins) |
-| `valint init [--force]` | Generate a starter `.valintconfig` |
+| `valint init [-y\|--yes] [--preset <NAME>] [--force]` | Launch interactive setup wizard or generate `.valintconfig` (`standard` \| `strict` \| `package` \| `minimal`) |
 | `valint rules [--category CAT] [--format cli\|json]` | List all rules, categories, default severities, and descriptions |
 | `valint doctor` | Validate `.valintconfig` paths, rule names, and regexes |
 
@@ -66,6 +193,8 @@ valint fix      # auto-fix localization catalogs
 - `--format <cli|xcode|json|github|summary>` — output format (default `cli`)
 - `--strict` — treat warnings as errors
 - `--only <cat1,cat2>` / `--skip <cat1,cat2>` — (`check` only) filter categories
+
+> **Note:** `--format xcode` intentionally exits `0` so Xcode Build Phases can surface inline warnings/errors cleanly without aborting unrelated build steps.
 
 ## Configuration (`.valintconfig`)
 
@@ -314,17 +443,47 @@ fi
 
 ## Rust Library API
 
+Core types and helpers are re-exported directly from the crate root:
+
+`ValintEngine`, `CheckOptions`, `CheckReport`, `Config`, `DoctorIssue`, `CONFIG_FILE_NAME`, `Category`, `Diagnostic`, `RuleMeta`, `Severity`, `ALL_RULES`, `OutputFormat`, `format_diagnostics`, and `FixStats`.
+
 ```rust
 use std::path::Path;
-use valint::{CheckOptions, ValintEngine};
+use valint::{format_diagnostics, CheckOptions, OutputFormat, ValintEngine};
 
 let engine = ValintEngine::from_root(Path::new("."), None)?;
 let report = engine.check(&CheckOptions::default());
-println!("{} errors, {} warnings", report.error_count(), report.warning_count());
+
+print!(
+    "{}",
+    format_diagnostics(
+        &report.diagnostics,
+        OutputFormat::Summary,
+        &engine.root,
+        report.files_scanned,
+        report.elapsed,
+    )
+);
 ```
+
+See [examples/basic_check.rs](examples/basic_check.rs) for a complete runnable example:
+
+```sh
+cargo run --example basic_check -- .
+```
+
+## Contributing & Community
+
+Contributions, bug reports, and new lint rule proposals are welcome!
+
+- [Contributing Guide](CONTRIBUTING.md) — setup, architecture, adding rules, and quality gates
+- [AGENTS.md](AGENTS.md) — invariants and verification matrix for AI coding agents
+- [Code of Conduct](CODE_OF_CONDUCT.md) — community expectations (Contributor Covenant v2.1)
+- [Security Policy](SECURITY.md) — private vulnerability reporting via GitHub Security Advisories
+- [Changelog](CHANGELOG.md) — release history and notable changes
 
 ## Versioning & License
 
-`valint` follows [Semantic Versioning](https://semver.org/) and [Conventional Commits](https://www.conventionalcommits.org/). See [CHANGELOG.md](CHANGELOG.md) for release notes.
+`valint` follows [Semantic Versioning](https://semver.org/) and [Conventional Commits](https://www.conventionalcommits.org/).
 
 Licensed under the [MIT License](LICENSE).

@@ -1,0 +1,74 @@
+name: New lint rule
+description: Propose a new lint rule for one of valint's categories
+title: "[rule]: "
+labels: ["rule", "enhancement"]
+body:
+  - type: input
+    id: rule-id
+    attributes:
+      label: Proposed rule ID
+      description: Follow `<category>/<kebab-case-name>`
+      placeholder: "swift/implicit-self"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - design
+        - i18n
+        - strings
+        - logs
+        - swift
+        - numbers
+        - tests
+        - a11y
+        - spec
+    validations:
+      required: true
+
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Suggested default severity
+      options:
+        - error
+        - warning
+        - info
+        - off
+    validations:
+      required: true
+
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Rationale
+      description: What bug, maintainability issue, or Swift/Xcode pitfall does this rule catch?
+    validations:
+      required: true
+
+  - type: textarea
+    id: bad-example
+    attributes:
+      label: Non-compliant example (should trigger)
+      render: swift
+    validations:
+      required: true
+
+  - type: textarea
+    id: good-example
+    attributes:
+      label: Compliant example (should pass)
+      render: swift
+    validations:
+      required: true
+
+  - type: textarea
+    id: false-positives
+    attributes:
+      label: False-positive considerations
+      description: Are there edge cases (tests, previews, generated code, macros, token files) that should be excluded?
+    validations:
+      required: false

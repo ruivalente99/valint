@@ -1,3 +1,102 @@
+//! Fast, configurable multi-category Swift & Xcode linter library and CLI.
+//!
+//! `valint` analyzes Swift source files, `.xcstrings` localization catalogs, and
+//! XcodeGen project specs across nine rule categories (`design`, `i18n`,
+//! `strings`, `logs`, `swift`, `numbers`, `tests`, `a11y`, and `spec`). It runs
+//! completely synchronously with Rayon parallelism and zero async runtime.
+//!
+//! # Feature Flags
+//!
+//! - `cli` (enabled by default): builds the `valint` binary and pulls in CLI
+//!   terminal dependencies.
+//!
+//! Library consumers that do not need the command-line executable can disable
+//! default features for minimal dependencies:
+//!
+//! ```toml
+//! [dependencies]
+//! valint = { version = "0.1", default-features = false }
+//! ```
+//!
+//! # Quickstart
+//!
+//! Build an engine directly from an in-memory [`Config`] and run a check:
+//!
+//! ```
+//! use std::fs;
+//! use valint::{
+//!     format_diagnostics, Category, CheckOptions, Config, OutputFormat, ValintEngine,
+//! };
+//!
+//! let root = std::env::temp_dir().join(format!("valint-doctest-{}", std::process::id()));
+//! let _ = fs::remove_dir_all(&root);
+//! fs::create_dir_all(root.join("Sources")).unwrap();
+//! fs::write(root.join("Sources/App.swift"), "let answer = \"ready\"\n").unwrap();
+//!
+//! let mut config = Config::default();
+//! config.project.sources = vec!["Sources".to_string()];
+//!
+//! let engine = ValintEngine::from_config(root.clone(), config);
+//! let opts = CheckOptions::default()
+//!     .with_only([Category::Swift])
+//!     .with_strict(true);
+//! let report = engine.check(&opts);
+//!
+//! assert_eq!(report.files_scanned, 1);
+//! assert!(!report.has_failure(opts.strict));
+//!
+//! let rendered = format_diagnostics(
+//!     &report.diagnostics,
+//!     OutputFormat::Summary,
+//!     &engine.root,
+//!     report.files_scanned,
+//!     report.elapsed,
+//! );
+//! assert!(rendered.contains("valint summary:"));
+//!
+//! let _ = fs::remove_dir_all(&root);
+//! ```
+//!
+//! Or discover `.valintconfig` automatically from a project directory:
+//!
+//! ```no_run
+//! use std::path::Path;
+//! use valint::{format_diagnostics, Category, CheckOptions, OutputFormat, ValintEngine};
+//!
+//! # fn main() -> Result<(), String> {
+//! let engine = ValintEngine::from_root(Path::new("."), None)?;
+//! let opts = CheckOptions::default().with_skip([Category::Spec]);
+//! let report = engine.check(&opts);
+//!
+//! let output = format_diagnostics(
+//!     &report.diagnostics,
+//!     OutputFormat::Cli,
+//!     &engine.root,
+//!     report.files_scanned,
+//!     report.elapsed,
+//! );
+//! print!("{output}");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Architecture Overview
+//!
+//! - [`checkers`]: Category-specific rule implementations (`design`, `i18n`,
+//!   `strings`, `logs`, `swift`, `numbers`, `tests`, `a11y`, and `spec`).
+//! - [`config`]: `.valintconfig` discovery, TOML schema, validation, and
+//!   starter config generation.
+//! - [`diagnostic`]: Core types ([`Diagnostic`], [`Category`], [`Severity`],
+//!   [`RuleMeta`]) and the full [`ALL_RULES`] registry.
+//! - [`files`]: Glob compilation, directory walking, and parallel Swift file
+//!   loading.
+//! - [`format`](mod@format): Rendering diagnostics in CLI, Xcode, JSON, GitHub Actions, and
+//!   summary formats.
+//! - [`lang`]: Lightweight language and accent detection helpers for copy,
+//!   comment, and log checks.
+//! - [`lexer`]: Single-pass Swift tokenizer/scanner capturing literals,
+//!   comments, declarations, and inline ignore directives.
+
 pub mod checkers;
 pub mod config;
 pub mod diagnostic;
@@ -6,24 +105,68 @@ pub mod format;
 pub mod lang;
 pub mod lexer;
 
-use checkers::i18n::FixStats;
-use config::Config;
-use diagnostic::{Category, Diagnostic, Severity};
+pub use checkers::i18n::FixStats;
+pub use config::{Config, DoctorIssue, CONFIG_FILE_NAME};
+pub use diagnostic::{Category, Diagnostic, RuleMeta, Severity, ALL_RULES};
+pub use format::{format_diagnostics, OutputFormat};
+
 use files::{compile_globs, discover_swift_files, load_swift_files_parallel};
 use lexer::SwiftFile;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Runtime options controlling which categories and paths [`ValintEngine::check`] runs.
 #[derive(Debug, Clone, Default)]
 pub struct CheckOptions {
+    /// If `Some`, run only the categories contained in this set.
     pub only: Option<HashSet<Category>>,
+    /// Categories to exclude, taking precedence over [`Self::only`].
     pub skip: HashSet<Category>,
+    /// Overrides which directories or globs are discovered and loaded for scanning.
+    ///
+    /// Note that individual checkers still apply their configured path filters
+    /// to the loaded files.
     pub extra_paths: Vec<String>,
+    /// Treat warnings as failures when evaluating [`CheckReport::has_failure`].
     pub strict: bool,
 }
 
 impl CheckOptions {
+    /// Restricts execution to the specified categories.
+    ///
+    /// Replaces any previous [`Self::only`] filter. Categories present in
+    /// [`Self::skip`] remain excluded.
+    pub fn with_only(mut self, categories: impl IntoIterator<Item = Category>) -> Self {
+        self.only = Some(categories.into_iter().collect());
+        self
+    }
+
+    /// Excludes the specified categories from execution.
+    ///
+    /// Extends [`Self::skip`] and takes precedence over [`Self::only`].
+    pub fn with_skip(mut self, categories: impl IntoIterator<Item = Category>) -> Self {
+        self.skip.extend(categories);
+        self
+    }
+
+    /// Controls whether warnings are treated as failures.
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Overrides the directories or globs discovered for file loading.
+    pub fn with_extra_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.extra_paths = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Returns `true` if `cat` should run under the current `only` and `skip` filters.
     pub fn includes(&self, cat: Category) -> bool {
         if self.skip.contains(&cat) {
             return false;
@@ -35,14 +178,19 @@ impl CheckOptions {
     }
 }
 
+/// Summary and sorted diagnostics produced by [`ValintEngine::check`].
 #[derive(Debug, Clone)]
 pub struct CheckReport {
+    /// Diagnostics sorted deterministically by path, line, column, and rule ID.
     pub diagnostics: Vec<Diagnostic>,
+    /// Total number of Swift files loaded and scanned.
     pub files_scanned: usize,
+    /// Wall-clock duration spent loading files and running checkers.
     pub elapsed: Duration,
 }
 
 impl CheckReport {
+    /// Returns the number of diagnostics with [`Severity::Error`].
     pub fn error_count(&self) -> usize {
         self.diagnostics
             .iter()
@@ -50,6 +198,7 @@ impl CheckReport {
             .count()
     }
 
+    /// Returns the number of diagnostics with [`Severity::Warning`].
     pub fn warning_count(&self) -> usize {
         self.diagnostics
             .iter()
@@ -57,6 +206,7 @@ impl CheckReport {
             .count()
     }
 
+    /// Returns the number of diagnostics with [`Severity::Info`].
     pub fn info_count(&self) -> usize {
         self.diagnostics
             .iter()
@@ -64,18 +214,27 @@ impl CheckReport {
             .count()
     }
 
+    /// Returns `true` if the report contains errors, or warnings when `strict` is `true`.
     pub fn has_failure(&self, strict: bool) -> bool {
         self.error_count() > 0 || (strict && self.warning_count() > 0)
     }
 }
 
+/// Main entry point for running `valint` checks and catalog fixes against a project.
 pub struct ValintEngine {
+    /// Resolved project root directory against which relative paths are evaluated.
     pub root: PathBuf,
+    /// Path to the loaded `.valintconfig` file, if discovered or provided explicitly.
     pub config_path: Option<PathBuf>,
+    /// Parsed configuration controlling enabled checkers, paths, and rule severities.
     pub config: Config,
 }
 
 impl ValintEngine {
+    /// Creates an engine by discovering or loading a configuration file from `root`.
+    ///
+    /// When `explicit_config` is `Some`, that file is loaded directly instead of
+    /// searching upward from `root` for [`CONFIG_FILE_NAME`].
     pub fn from_root(root: &Path, explicit_config: Option<&Path>) -> Result<Self, String> {
         let (config, config_path, resolved_root) = Config::discover(root, explicit_config)?;
         Ok(Self {
@@ -85,6 +244,7 @@ impl ValintEngine {
         })
     }
 
+    /// Creates an engine directly from a project root and an in-memory [`Config`].
     pub fn from_config(root: PathBuf, config: Config) -> Self {
         Self {
             root,
@@ -131,6 +291,10 @@ impl ValintEngine {
         )
     }
 
+    /// Runs all enabled lint categories according to `opts` and returns a [`CheckReport`].
+    ///
+    /// Diagnostics in the returned report are sorted deterministically by file
+    /// path, line, column, and rule ID.
     pub fn check(&self, opts: &CheckOptions) -> CheckReport {
         let start = Instant::now();
         let loaded = self.load_files(opts);
@@ -208,6 +372,10 @@ impl ValintEngine {
         }
     }
 
+    /// Applies automatic fixes to configured `.xcstrings` localization catalogs.
+    ///
+    /// Returns per-catalog [`FixStats`] summarizing removed comments, removed
+    /// stale entries, and synchronized twin keys.
     pub fn fix(&self) -> Result<Vec<FixStats>, String> {
         let loaded = self.load_files(&CheckOptions::default());
         let src_globs = compile_globs(&self.config.project.sources);

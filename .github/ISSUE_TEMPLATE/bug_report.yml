@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a crash, false positive, false negative, or unexpected behavior in valint
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in **valint**! Please provide enough context to reproduce it quickly.
+
+  - type: input
+    id: version
+    attributes:
+      label: valint version
+      description: Output of `valint --version` (or commit hash if built from source)
+      placeholder: "valint 0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, architecture, Swift/Xcode version (if relevant), and install method
+      placeholder: "macOS 15.3 (arm64), Xcode 16.2, Swift 6.0 — installed via cargo install"
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: Command executed
+      description: Exact `valint` invocation (flags, format, category)
+      placeholder: "valint check --only strings --format cli"
+    validations:
+      required: true
+
+  - type: textarea
+    id: swift-snippet
+    attributes:
+      label: Minimal Swift / .xcstrings snippet
+      description: Smallest input that triggers the issue
+      render: swift
+    validations:
+      required: false
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant `.valintconfig`
+      description: Paste any non-default configuration relevant to this bug
+      render: toml
+    validations:
+      required: false
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Paste the actual diagnostics, output, or error message
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: Describe what you expected valint to report or do
+    validations:
+      required: true

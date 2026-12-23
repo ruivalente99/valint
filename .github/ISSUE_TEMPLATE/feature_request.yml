@@ -1,0 +1,48 @@
+name: Feature request
+description: Suggest an improvement to the CLI, init wizard, output formats, configuration, or Rust library
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **valint**! To propose a new lint rule specifically, please use the **New lint rule** template instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / `valint init`
+        - Configuration (`.valintconfig`)
+        - Output formats
+        - Auto-fixer (`valint fix`)
+        - Rust library API
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What workflow or pain point does this feature solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, CLI flags, config fields, or API shape you envision
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Have you tried a workaround or existing `.valintconfig` setting?
+    validations:
+      required: false

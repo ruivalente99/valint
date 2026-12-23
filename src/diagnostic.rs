@@ -2,18 +2,24 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::PathBuf;
 
+/// Diagnostic severity level for rules and reported findings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
+    /// Rule is disabled and emits no diagnostics.
     Off,
+    /// Informational finding that does not fail checks.
     Info,
+    /// Non-fatal warning; fails checks only when strict mode is enabled.
     #[serde(alias = "warn")]
     Warning,
+    /// Error that always fails checks.
     #[serde(alias = "err")]
     Error,
 }
 
 impl Severity {
+    /// Returns the lowercase canonical string representation (e.g. `"warning"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Severity::Off => "off",
@@ -23,6 +29,7 @@ impl Severity {
         }
     }
 
+    /// Returns the uppercase four-character tag used in CLI output (e.g. `"WARN"`).
     pub fn cli_tag(self) -> &'static str {
         match self {
             Severity::Off => "OFF",
@@ -39,21 +46,32 @@ impl fmt::Display for Severity {
     }
 }
 
+/// Logical category grouping related lint rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
+    /// Design token usage (spacing, padding, radius, color, typography).
     Design,
+    /// Localization catalog consistency (`.xcstrings`).
     I18n,
+    /// User-facing strings, comment language, and suppression markers.
     Strings,
+    /// Logging hygiene, raw `print` bans, and privacy annotations.
     Logs,
+    /// Swift and SwiftUI best practices, safety, and length limits.
     Swift,
+    /// Unexplained magic numeric literals.
     Numbers,
+    /// Test quality checks (empty tests, missing assertions, sleeps).
     Tests,
+    /// Accessibility labels, chart descriptions, and Dynamic Type checks.
     A11y,
+    /// XcodeGen project specification integrity.
     Spec,
 }
 
 impl Category {
+    /// Ordered slice containing every [`Category`] variant.
     pub const ALL: &'static [Category] = &[
         Category::Design,
         Category::I18n,
@@ -66,6 +84,7 @@ impl Category {
         Category::Spec,
     ];
 
+    /// Returns the lowercase canonical name for this category.
     pub fn as_str(self) -> &'static str {
         match self {
             Category::Design => "design",
@@ -80,6 +99,7 @@ impl Category {
         }
     }
 
+    /// Parses a category name or common alias (case-insensitive).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "design" | "tokens" | "design-tokens" => Some(Category::Design),
@@ -102,20 +122,30 @@ impl fmt::Display for Category {
     }
 }
 
+/// A single lint finding emitted by a checker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
+    /// File path associated with the finding.
     pub path: PathBuf,
+    /// 1-based line number within `path`.
     pub line: usize,
+    /// 1-based column number within `line`.
     pub col: usize,
+    /// Canonical rule identifier (e.g. `"swift/force-try"`).
     pub rule: String,
+    /// Category containing `rule`.
     pub category: Category,
+    /// Effective severity after applying configuration overrides.
     pub severity: Severity,
+    /// Human-readable description of the issue.
     pub message: String,
+    /// Optional remediation guidance omitted from JSON when `None`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
 }
 
 impl Diagnostic {
+    /// Creates a new diagnostic without a remediation hint.
     pub fn new(
         path: impl Into<PathBuf>,
         line: usize,
@@ -137,20 +167,27 @@ impl Diagnostic {
         }
     }
 
+    /// Attaches an optional remediation hint to this diagnostic.
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 }
 
+/// Static metadata describing a built-in lint rule.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct RuleMeta {
+    /// Unique canonical identifier (`"<category>/<name>"`).
     pub id: &'static str,
+    /// Category to which the rule belongs.
     pub category: Category,
+    /// Default severity when not overridden in `.valintconfig`.
     pub default_severity: Severity,
+    /// Short human-readable summary of what the rule checks.
     pub description: &'static str,
 }
 
+/// Registry of all built-in lint rules across every [`Category`].
 pub const ALL_RULES: &[RuleMeta] = &[
     // Design tokens
     RuleMeta {
@@ -493,6 +530,7 @@ pub const ALL_RULES: &[RuleMeta] = &[
     },
 ];
 
+/// Returns the default [`Severity`] for `rule_id`, or [`Severity::Warning`] if unknown.
 pub fn rule_default_severity(rule_id: &str) -> Severity {
     ALL_RULES
         .iter()

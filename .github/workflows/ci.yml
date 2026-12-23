@@ -18,7 +18,19 @@ jobs:
         run: cargo fmt --check
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: Clippy (no default features)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
       - name: Test
         run: cargo test
+      - name: Library-only tests (no default features)
+        run: cargo test --no-default-features --lib
+      - name: Doc tests
+        run: cargo test --doc
+      - name: Rustdoc
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
+      - name: Build examples
+        run: cargo build --examples
       - name: Release build
         run: cargo build --release

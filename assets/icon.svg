@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="valint icon">
+  <title>valint</title>
+  <defs>
+    <!-- Obsidian squircle background -->
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192334" />
+      <stop offset="52%" stop-color="#101722" />
+      <stop offset="100%" stop-color="#0A0E14" />
+    </linearGradient>
+
+    <!-- Ambient warm glow behind mark -->
+    <radialGradient id="ambient-glow" cx="50%" cy="55%" r="48%">
+      <stop offset="0%" stop-color="#FF6B2B" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#E8462E" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#FF6B2B" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Subtle top sheen -->
+    <radialGradient id="top-sheen" cx="28%" cy="14%" r="58%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.09" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Metallic slate border with subtle warm glint -->
+    <linearGradient id="border-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4B5D7A" />
+      <stop offset="38%" stop-color="#293548" />
+      <stop offset="68%" stop-color="#3F3436" />
+      <stop offset="100%" stop-color="#202A38" />
+    </linearGradient>
+
+    <!-- Radial grid mask -->
+    <radialGradient id="grid-mask-grad" cx="50%" cy="50%" r="46%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="1" />
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <mask id="grid-mask">
+      <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#grid-mask-grad)" />
+    </mask>
+
+    <clipPath id="squircle-clip">
+      <rect x="8" y="8" width="240" height="240" rx="54" />
+    </clipPath>
+
+    <clipPath id="left-leg-clip">
+      <path d="M44.19 74.61 Q40.85 67.34 48.85 67.34 L76.87 67.34 Q84.87 67.34 88.22 74.61 L121.77 147.54 Q122.60 149.36 121.51 151.03 L97.91 187.35 Q96.82 189.02 95.98 187.21 Z" />
+    </clipPath>
+
+    <!-- Left descending leg (deep Swift coral-vermilion) -->
+    <linearGradient id="left-leg-grad" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FF7F3F" />
+      <stop offset="55%" stop-color="#E6462B" />
+      <stop offset="100%" stop-color="#AE221B" />
+    </linearGradient>
+
+    <!-- Soft fold shadow cast by right ribbon onto left leg -->
+    <linearGradient id="fold-shadow-grad" x1="100%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#330808" stop-opacity="0.68" />
+      <stop offset="100%" stop-color="#330808" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Right ascending checkmark ribbon (amber-gold -> electric Swift orange -> coral) -->
+    <linearGradient id="right-leg-grad" x1="88%" y1="2%" x2="12%" y2="98%">
+      <stop offset="0%" stop-color="#FFD470" />
+      <stop offset="32%" stop-color="#FF8A33" />
+      <stop offset="70%" stop-color="#F4502E" />
+      <stop offset="100%" stop-color="#D93524" />
+    </linearGradient>
+
+    <!-- Crisp edge highlight along upper-left edge of ascending sweep -->
+    <linearGradient id="edge-highlight" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF4DA" stop-opacity="0.72" />
+      <stop offset="52%" stop-color="#FFD494" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#FF9A4D" stop-opacity="0" />
+    </linearGradient>
+
+    <filter id="mark-shadow" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#05070B" flood-opacity="0.6" />
+    </filter>
+  </defs>
+
+  <!-- Main squircle body -->
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg-grad)" />
+
+  <!-- Clipped precision textures -->
+  <g clip-path="url(#squircle-clip)">
+    <g mask="url(#grid-mask)" stroke="#94A3B8" stroke-opacity="0.09" stroke-width="1">
+      <line x1="32" y1="10" x2="32" y2="246" />
+      <line x1="64" y1="10" x2="64" y2="246" />
+      <line x1="96" y1="10" x2="96" y2="246" />
+      <line x1="128" y1="10" x2="128" y2="246" />
+      <line x1="160" y1="10" x2="160" y2="246" />
+      <line x1="192" y1="10" x2="192" y2="246" />
+      <line x1="224" y1="10" x2="224" y2="246" />
+      <line x1="10" y1="32" x2="246" y2="32" />
+      <line x1="10" y1="64" x2="246" y2="64" />
+      <line x1="10" y1="96" x2="246" y2="96" />
+      <line x1="10" y1="128" x2="246" y2="128" />
+      <line x1="10" y1="160" x2="246" y2="160" />
+      <line x1="10" y1="192" x2="246" y2="192" />
+      <line x1="10" y1="224" x2="246" y2="224" />
+    </g>
+
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#top-sheen)" />
+    <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#ambient-glow)" />
+
+    <!-- Subtle viewfinder corner ticks (lint/inspection motif) -->
+    <g stroke="#64748B" stroke-opacity="0.28" stroke-width="1.5" stroke-linecap="round" fill="none">
+      <path d="M28 52 L28 38 Q28 28 38 28 L52 28" />
+      <path d="M204 28 L218 28 Q228 28 228 38 L228 52" />
+      <path d="M228 204 L228 218 Q228 228 218 228 L204 228" />
+      <path d="M52 228 L38 228 Q28 228 28 218 L28 204" />
+    </g>
+  </g>
+
+  <!-- Inner hairline rim & outer border -->
+  <rect x="11" y="11" width="234" height="234" rx="51" fill="none" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1" />
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="none" stroke="url(#border-grad)" stroke-width="2.5" />
+
+  <!-- Folded V + Checkmark mark -->
+  <g filter="url(#mark-shadow)">
+    <!-- Left descending leg (behind) -->
+    <path d="M44.19 74.61 Q40.85 67.34 48.85 67.34 L76.87 67.34 Q84.87 67.34 88.22 74.61 L121.77 147.54 Q122.60 149.36 121.51 151.03 L97.91 187.35 Q96.82 189.02 95.98 187.21 Z" fill="url(#left-leg-grad)" />
+
+    <!-- Cast shadow onto left leg from overlapping right leg -->
+    <g clip-path="url(#left-leg-clip)">
+      <path d="M94.63 174.04 L120.41 134.38 L105.35 111.85 L79.57 151.51 Z" fill="url(#fold-shadow-grad)" />
+    </g>
+
+    <!-- Right ascending checkmark leg (front) -->
+    <path d="M163.09 54.05 Q167.45 47.34 175.45 47.34 L207.15 47.34 Q215.15 47.34 210.79 54.05 L116.41 199.25 Q107.69 212.66 101.01 198.13 L92.10 178.77 Q87.92 169.68 93.37 161.30 Z" fill="url(#right-leg-grad)" />
+
+    <!-- Subtle top-edge highlight along inner edge of ascending sweep -->
+    <line x1="98.49" y1="157.47" x2="162.75" y2="58.60"
+          stroke="url(#edge-highlight)" stroke-width="2.2" stroke-linecap="round" />
+  </g>
+</svg>

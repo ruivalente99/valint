@@ -1,12 +1,19 @@
+mod init;
+
 use clap::{Args, Parser, Subcommand};
+use console::style;
 use std::collections::HashSet;
-use std::fs;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use valint::config::{generate_starter_config, validate_config, CONFIG_FILE_NAME};
-use valint::diagnostic::{Category, Severity, ALL_RULES};
+use valint::config::{validate_config, CONFIG_FILE_NAME};
+use valint::diagnostic::{Category, RuleMeta, Severity, ALL_RULES};
 use valint::format::{format_diagnostics, OutputFormat};
 use valint::{CheckOptions, ValintEngine};
+
+fn use_color() -> bool {
+    std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
+}
 
 #[derive(Parser)]
 #[command(
@@ -89,13 +96,23 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
     },
-    /// Generate a starter .valintconfig in the project root
+    /// Generate a .valintconfig via interactive wizard (or --yes for defaults)
     Init {
+        /// Project root directory
         #[arg(long, default_value = ".")]
         root: PathBuf,
 
+        /// Overwrite existing .valintconfig without prompting
         #[arg(long)]
         force: bool,
+
+        /// Non-interactive mode using auto-detected defaults and preset
+        #[arg(short = 'y', long)]
+        yes: bool,
+
+        /// Configuration preset: standard | strict | package | minimal
+        #[arg(long)]
+        preset: Option<String>,
     },
     /// List all available rules and default severities
     Rules {
@@ -251,23 +268,12 @@ fn main() -> ExitCode {
         Commands::A11y(run) => run_check(run, Some([Category::A11y].into()), HashSet::new()),
         Commands::Spec(run) => run_check(run, Some([Category::Spec].into()), HashSet::new()),
         Commands::Fix { root, config } => run_fix(root, config),
-        Commands::Init { root, force } => {
-            let target = root.join(CONFIG_FILE_NAME);
-            if target.exists() && !force {
-                eprintln!(
-                    "error: {} already exists (use --force to overwrite)",
-                    target.display()
-                );
-                return ExitCode::from(1);
-            }
-            let content = generate_starter_config(&root);
-            if let Err(e) = fs::write(&target, content) {
-                eprintln!("error: failed to write {}: {}", target.display(), e);
-                return ExitCode::from(1);
-            }
-            println!("created {}", target.display());
-            ExitCode::SUCCESS
-        }
+        Commands::Init {
+            root,
+            force,
+            yes,
+            preset,
+        } => init::run_init(&root, force, yes, preset.as_deref()),
         Commands::Rules { category, format } => {
             let cat_filter = match category {
                 Some(ref s) => match Category::parse(s) {
@@ -279,7 +285,7 @@ fn main() -> ExitCode {
                 },
                 None => None,
             };
-            let rules: Vec<_> = ALL_RULES
+            let rules: Vec<&RuleMeta> = ALL_RULES
                 .iter()
                 .filter(|r| cat_filter.is_none_or(|c| r.category == c))
                 .collect();
@@ -289,20 +295,67 @@ fn main() -> ExitCode {
                     serde_json::to_string_pretty(&rules).unwrap_or_else(|_| "[]".to_string())
                 );
             } else {
-                for r in &rules {
-                    println!(
-                        "{:<36} {:<8} {:<8} {}",
-                        r.id,
-                        r.category.as_str(),
-                        r.default_severity.as_str(),
-                        r.description
+                let color = use_color();
+                let mut categories_shown = 0usize;
+                for cat in Category::ALL {
+                    let group: Vec<&&RuleMeta> =
+                        rules.iter().filter(|r| r.category == *cat).collect();
+                    if group.is_empty() {
+                        continue;
+                    }
+                    if categories_shown > 0 {
+                        println!();
+                    }
+                    categories_shown += 1;
+                    let header = format!(
+                        "{} ({} rule{})",
+                        cat.as_str(),
+                        group.len(),
+                        if group.len() == 1 { "" } else { "s" }
                     );
+                    if color {
+                        println!("{}", style(header).bold().underlined());
+                    } else {
+                        println!("{}", header);
+                    }
+                    for r in group {
+                        let sev_raw = format!("{:<7}", r.default_severity.as_str());
+                        let sev = if color {
+                            match r.default_severity {
+                                Severity::Error => style(sev_raw).red().bold().to_string(),
+                                Severity::Warning => style(sev_raw).yellow().to_string(),
+                                Severity::Info => style(sev_raw).cyan().to_string(),
+                                Severity::Off => style(sev_raw).dim().to_string(),
+                            }
+                        } else {
+                            sev_raw
+                        };
+                        let id = format!("{:<38}", r.id);
+                        if color {
+                            println!("  {} {} {}", id, sev, style(r.description).dim());
+                        } else {
+                            println!("  {} {} {}", id, sev, r.description);
+                        }
+                    }
                 }
-                println!("\n{} rules", rules.len());
+                let footer = format!(
+                    "\n{} rule{} across {} categor{}",
+                    rules.len(),
+                    if rules.len() == 1 { "" } else { "s" },
+                    categories_shown,
+                    if categories_shown == 1 { "y" } else { "ies" }
+                );
+                if color {
+                    println!("{}", style(footer).dim());
+                } else {
+                    println!("{}", footer);
+                }
             }
             ExitCode::SUCCESS
         }
         Commands::Doctor { root, config } => {
+            let is_tty = std::io::stdout().is_terminal();
+            let color = use_color();
             let engine = match ValintEngine::from_root(&root, config.as_deref()) {
                 Ok(e) => e,
                 Err(err) => {
@@ -317,12 +370,35 @@ fn main() -> ExitCode {
             println!("root:   {}", engine.root.display());
             let issues = validate_config(&engine.root, &engine.config);
             if issues.is_empty() {
-                println!("doctor: ok");
+                if is_tty {
+                    let icon = if color {
+                        style("✓").green().bold().to_string()
+                    } else {
+                        "✓".to_string()
+                    };
+                    println!("{} doctor: ok", icon);
+                } else {
+                    println!("doctor: ok");
+                }
                 return ExitCode::SUCCESS;
             }
             let mut has_error = false;
             for issue in &issues {
-                println!("{} {}", issue.severity.cli_tag(), issue.message);
+                let tag = if is_tty {
+                    match (color, issue.severity) {
+                        (true, Severity::Error) => style("✗").red().bold().to_string(),
+                        (true, Severity::Warning) => style("!").yellow().bold().to_string(),
+                        (true, Severity::Info) => style("i").cyan().bold().to_string(),
+                        (true, Severity::Off) => style("-").dim().to_string(),
+                        (false, Severity::Error) => "✗".to_string(),
+                        (false, Severity::Warning) => "!".to_string(),
+                        (false, Severity::Info) => "i".to_string(),
+                        (false, Severity::Off) => "-".to_string(),
+                    }
+                } else {
+                    issue.severity.cli_tag().to_string()
+                };
+                println!("{} {}", tag, issue.message);
                 if issue.severity == Severity::Error {
                     has_error = true;
                 }

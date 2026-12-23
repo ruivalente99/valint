@@ -7,9 +7,16 @@ description = "Fast, configurable multi-category Swift & Xcode linter"
 license = "MIT"
 repository = "https://github.com/ruivalente99/valint"
 homepage = "https://github.com/ruivalente99/valint"
+documentation = "https://docs.rs/valint"
 readme = "README.md"
+rust-version = "1.82"
 keywords = ["swift", "linter", "ios", "xcode", "i18n"]
 categories = ["development-tools", "command-line-utilities"]
+exclude = [".github/*"]
+
+[features]
+default = ["cli"]
+cli = ["dep:clap", "dep:cliclack", "dep:console", "dep:ctrlc"]
 
 [lib]
 name = "valint"
@@ -18,9 +25,13 @@ path = "src/lib.rs"
 [[bin]]
 name = "valint"
 path = "src/main.rs"
+required-features = ["cli"]
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
+cliclack = { version = "0.3", optional = true }
+console = { version = "0.15", optional = true }
+ctrlc = { version = "3", optional = true }
 globset = "0.4"
 rayon = "1"
 regex = "1"

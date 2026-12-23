@@ -5,17 +5,24 @@ use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
 
+/// Output encoding supported by [`format_diagnostics`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OutputFormat {
+    /// Human-readable terminal lines with optional ANSI colors.
     #[default]
     Cli,
+    /// Xcode issue navigator format (`path:line: level: [valint] rule: message`).
     Xcode,
+    /// Pretty-printed JSON report object including counts and diagnostics.
     Json,
+    /// GitHub Actions workflow command annotations.
     Github,
+    /// Aggregate counts grouped by category and rule ID.
     Summary,
 }
 
 impl OutputFormat {
+    /// Parses a format name or alias (case-insensitive).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "cli" | "text" | "pretty" => Some(OutputFormat::Cli),
@@ -49,6 +56,10 @@ fn display_path(path: &Path, root: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Formats a slice of diagnostics using the selected [`OutputFormat`].
+///
+/// Relative paths in [`OutputFormat::Cli`] and [`OutputFormat::Github`] are
+/// stripped against `root` and normalized to forward slashes.
 pub fn format_diagnostics(
     diagnostics: &[Diagnostic],
     format: OutputFormat,
@@ -187,7 +198,7 @@ pub fn format_diagnostics(
                 }
                 out.push_str("\nBy rule:\n");
                 for (rule, (sev, count)) in &by_rule {
-                    out.push_str(&format!("  {:<36} {:<7} {}\n", rule, sev.as_str(), count));
+                    out.push_str(&format!("  {:<38} {:<7} {}\n", rule, sev.as_str(), count));
                 }
             }
             out

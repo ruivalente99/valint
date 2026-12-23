@@ -1,6 +1,7 @@
 use crate::diagnostic::{rule_default_severity, Category, Severity};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -543,66 +544,397 @@ impl Config {
     }
 }
 
-pub fn generate_starter_config(root: &Path) -> String {
-    let mut sources = Vec::new();
-    for candidate in ["App", "Sources", "Widget", "Shared"] {
-        if root.join(candidate).is_dir() {
-            sources.push(format!("\"{}\"", candidate));
+const EXCLUDED_SCAN_DIRS: &[&str] = &[
+    ".build",
+    ".git",
+    "DerivedData",
+    "Pods",
+    "Carthage",
+    "SourcePackages",
+    "target",
+    "node_modules",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDetection {
+    pub sources: Vec<String>,
+    pub tests: Vec<String>,
+    pub catalogs: Vec<String>,
+    pub detected_languages: Vec<String>,
+    pub spec_file: Option<String>,
+    pub pbxproj_file: Option<String>,
+    pub has_package_swift: bool,
+}
+
+impl ProjectDetection {
+    pub fn recommended_preset(&self) -> InitPreset {
+        if self.has_package_swift && self.spec_file.is_none() && self.pbxproj_file.is_none() {
+            InitPreset::Package
+        } else {
+            InitPreset::Standard
         }
     }
-    if sources.is_empty() {
-        sources.push("\".\"".to_string());
-    }
+}
 
-    let mut tests = Vec::new();
-    for candidate in ["Tests", "UITests"] {
-        if root.join(candidate).is_dir() {
-            tests.push(format!("\"{}\"", candidate));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitPreset {
+    Standard,
+    Strict,
+    Package,
+    Minimal,
+}
+
+impl InitPreset {
+    pub const ALL: &'static [InitPreset] = &[
+        InitPreset::Standard,
+        InitPreset::Strict,
+        InitPreset::Package,
+        InitPreset::Minimal,
+    ];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" | "default" => Some(InitPreset::Standard),
+            "strict" => Some(InitPreset::Strict),
+            "package" | "spm" | "swift-package" => Some(InitPreset::Package),
+            "minimal" | "min" => Some(InitPreset::Minimal),
+            _ => None,
         }
     }
 
-    let mut catalogs = Vec::new();
-    for entry in walkdir::WalkDir::new(root)
-        .max_depth(4)
-        .into_iter()
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InitPreset::Standard => "standard",
+            InitPreset::Strict => "strict",
+            InitPreset::Package => "package",
+            InitPreset::Minimal => "minimal",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InitPreset::Standard => "Standard",
+            InitPreset::Strict => "Strict",
+            InitPreset::Package => "Swift Package",
+            InitPreset::Minimal => "Minimal",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            InitPreset::Standard => "Balanced defaults with all categories enabled",
+            InitPreset::Strict => {
+                "Strict mode (warnings as errors) with elevated Swift & numbers rules"
+            }
+            InitPreset::Package => {
+                "Tailored for SwiftPM libraries (swift, logs, numbers, tests, strings)"
+            }
+            InitPreset::Minimal => "Gradual adoption (swift, logs, tests; i18n if catalogs exist)",
+        }
+    }
+
+    pub fn default_categories(self, detection: &ProjectDetection) -> Vec<Category> {
+        let has_catalogs = !detection.catalogs.is_empty();
+        match self {
+            InitPreset::Standard | InitPreset::Strict => Category::ALL.to_vec(),
+            InitPreset::Package => {
+                let mut cats = vec![
+                    Category::Swift,
+                    Category::Logs,
+                    Category::Numbers,
+                    Category::Tests,
+                    Category::Strings,
+                ];
+                if has_catalogs {
+                    cats.push(Category::I18n);
+                }
+                cats
+            }
+            InitPreset::Minimal => {
+                let mut cats = vec![Category::Swift, Category::Logs, Category::Tests];
+                if has_catalogs {
+                    cats.push(Category::I18n);
+                }
+                cats
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InitOptions {
+    pub sources: Vec<String>,
+    pub tests: Vec<String>,
+    pub catalogs: Vec<String>,
+    pub languages: Vec<String>,
+    pub enabled_categories: Vec<Category>,
+    pub strict: bool,
+    pub spec_file: Option<String>,
+    pub pbxproj_file: Option<String>,
+    pub preset: InitPreset,
+    pub comment_language: Option<String>,
+    pub log_language: Option<String>,
+}
+
+impl InitOptions {
+    pub fn from_detection(detection: &ProjectDetection, preset: InitPreset) -> Self {
+        let languages = if detection.detected_languages.is_empty() {
+            vec!["en".to_string()]
+        } else {
+            detection.detected_languages.clone()
+        };
+        Self {
+            sources: detection.sources.clone(),
+            tests: detection.tests.clone(),
+            catalogs: detection.catalogs.clone(),
+            languages,
+            enabled_categories: preset.default_categories(detection),
+            strict: matches!(preset, InitPreset::Strict),
+            spec_file: detection.spec_file.clone(),
+            pbxproj_file: detection.pbxproj_file.clone(),
+            preset,
+            comment_language: None,
+            log_language: None,
+        }
+    }
+
+    pub fn is_enabled(&self, cat: Category) -> bool {
+        self.enabled_categories.contains(&cat)
+    }
+}
+
+fn is_excluded_dir(name: &str) -> bool {
+    EXCLUDED_SCAN_DIRS.contains(&name)
+}
+
+fn sorted_subdirs(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-    {
-        if entry.file_type().is_file() {
-            if let Some(ext) = entry.path().extension() {
-                if ext == "xcstrings" {
-                    if let Ok(rel) = entry.path().strip_prefix(root) {
-                        catalogs.push(rel.to_string_lossy().to_string());
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| !is_excluded_dir(name))
+        .collect();
+    names.sort();
+    names
+}
+
+fn parse_catalog_languages(path: &Path, langs: &mut BTreeSet<String>) {
+    let Ok(text) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(json) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    if let Some(src_lang) = json.get("sourceLanguage").and_then(Value::as_str) {
+        if !src_lang.trim().is_empty() {
+            langs.insert(src_lang.trim().to_string());
+        }
+    }
+    if let Some(strings) = json.get("strings").and_then(Value::as_object) {
+        for entry in strings.values() {
+            if let Some(locs) = entry.get("localizations").and_then(Value::as_object) {
+                for lang in locs.keys() {
+                    if !lang.trim().is_empty() {
+                        langs.insert(lang.trim().to_string());
                     }
                 }
             }
         }
     }
+}
+
+pub fn detect_project(root: &Path) -> ProjectDetection {
+    let mut sources = Vec::new();
+    for candidate in ["App", "Sources", "Widget", "Shared"] {
+        if root.join(candidate).is_dir() {
+            sources.push(candidate.to_string());
+        }
+    }
+
+    let mut tests = Vec::new();
+    for candidate in ["Tests", "UITests"] {
+        if root.join(candidate).is_dir() {
+            tests.push(candidate.to_string());
+        }
+    }
+
+    let packages_dir = root.join("Packages");
+    if packages_dir.is_dir() {
+        for pkg in sorted_subdirs(&packages_dir) {
+            let pkg_src = format!("Packages/{}/Sources", pkg);
+            if root.join(&pkg_src).is_dir() {
+                sources.push(pkg_src);
+            }
+            let pkg_tests = format!("Packages/{}/Tests", pkg);
+            if root.join(&pkg_tests).is_dir() {
+                tests.push(pkg_tests);
+            }
+        }
+    }
+
+    if sources.is_empty() {
+        sources.push(".".to_string());
+    }
+
+    let mut catalogs = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .max_depth(5)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_type().is_dir() {
+                if let Some(name) = e.file_name().to_str() {
+                    return !is_excluded_dir(name);
+                }
+            }
+            true
+        })
+        .filter_map(Result::ok)
+    {
+        if entry.file_type().is_file()
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "xcstrings")
+        {
+            if let Ok(rel) = entry.path().strip_prefix(root) {
+                catalogs.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
     catalogs.sort();
 
-    let spec_file = if root.join("project.yml").is_file() {
-        "spec_file = \"project.yml\"".to_string()
+    let mut lang_set = BTreeSet::new();
+    for cat in &catalogs {
+        parse_catalog_languages(&root.join(cat), &mut lang_set);
+    }
+    let detected_languages = if lang_set.is_empty() {
+        vec!["en".to_string()]
     } else {
-        "# spec_file = \"project.yml\"".to_string()
+        lang_set.into_iter().collect()
     };
 
-    let catalog_block = if catalogs.is_empty() {
+    let spec_file = if root.join("project.yml").is_file() {
+        Some("project.yml".to_string())
+    } else {
+        None
+    };
+
+    let pbxproj_file = sorted_subdirs(root).into_iter().find_map(|name| {
+        if name.ends_with(".xcodeproj") {
+            let rel = format!("{}/project.pbxproj", name);
+            if root.join(&rel).is_file() {
+                return Some(rel);
+            }
+        }
+        None
+    });
+
+    let has_package_swift = root.join("Package.swift").is_file();
+
+    ProjectDetection {
+        sources,
+        tests,
+        catalogs,
+        detected_languages,
+        spec_file,
+        pbxproj_file,
+        has_package_swift,
+    }
+}
+
+fn toml_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn toml_string_array(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| toml_quote(s))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn render_config(opts: &InitOptions) -> String {
+    let sources = if opts.sources.is_empty() {
+        toml_quote(".")
+    } else {
+        toml_string_array(&opts.sources)
+    };
+    let tests = toml_string_array(&opts.tests);
+
+    let languages = if opts.languages.is_empty() {
+        vec!["en".to_string()]
+    } else {
+        opts.languages.clone()
+    };
+    let languages_str = toml_string_array(&languages);
+    let forbid_accents: Vec<String> = languages
+        .iter()
+        .filter(|l| l.eq_ignore_ascii_case("en"))
+        .cloned()
+        .collect();
+    let forbid_accents_str = toml_string_array(&forbid_accents);
+
+    let rules_block = match opts.preset {
+        InitPreset::Strict => {
+            r#"# Strict preset rule overrides ("error" | "warn" | "info" | "off")
+"numbers/magic-number" = "warn"
+"swift/any-view" = "error"
+"swift/force-unwrap" = "error""#
+        }
+        _ => {
+            r#"# Override any rule or entire category: "error" | "warn" | "info" | "off"
+# "swift/any-view" = "warn"
+# "numbers/magic-number" = "warn"
+# "design/raw-color-literal" = "warn""#
+        }
+    };
+
+    let catalog_block = if opts.catalogs.is_empty() {
         "# [[i18n.catalogs]]\n# path = \"App/Resources/Localizable.xcstrings\"\n# check_stale = true".to_string()
     } else {
-        catalogs
+        opts.catalogs
             .iter()
             .map(|c| {
                 let stale = c.contains("Localizable");
                 format!(
-                    "[[i18n.catalogs]]\npath = \"{}\"\ncheck_stale = {}",
-                    c, stale
+                    "[[i18n.catalogs]]\npath = {}\ncheck_stale = {}",
+                    toml_quote(c),
+                    stale
                 )
             })
             .collect::<Vec<_>>()
             .join("\n\n")
     };
 
+    let comment_lang_line = match opts.comment_language {
+        Some(ref lang) => format!("comment_language = {}", toml_quote(lang)),
+        None => "# comment_language = \"en\"".to_string(),
+    };
+
+    let log_lang_line = match opts.log_language {
+        Some(ref lang) => format!("log_language = {}", toml_quote(lang)),
+        None => "# log_language = \"en\"".to_string(),
+    };
+
+    let spec_file_line = match opts.spec_file {
+        Some(ref spec) => format!("spec_file = {}", toml_quote(spec)),
+        None => "# spec_file = \"project.yml\"".to_string(),
+    };
+
+    let pbxproj_line = match opts.pbxproj_file {
+        Some(ref pbx) => format!("pbxproj_file = {}", toml_quote(pbx)),
+        None => "# pbxproj_file = \"App.xcodeproj/project.pbxproj\"".to_string(),
+    };
+
     format!(
-        r#"# valint configuration — https://github.com/ruivalente99/valint
+        r#"# valint configuration (preset: {preset}) — https://github.com/ruivalente99/valint
 
 [project]
 sources = [{sources}]
@@ -610,50 +942,47 @@ tests = [{tests}]
 exclude = ["**/.build/**", "**/.git/**", "**/DerivedData/**", "**/Pods/**", "**/Carthage/**"]
 # ignore_aliases = ["design-ignore"]
 # forbidden_ignores = ["i18n-ignore"]
-strict = false
+strict = {strict}
 
 [rules]
-# Override any rule or entire category: "error" | "warn" | "info" | "off"
-# "swift/any-view" = "warn"
-# "numbers/magic-number" = "warn"
-# "design/raw-color-literal" = "warn"
+{rules_block}
 
 [design]
-enabled = true
+enabled = {design}
 allowed_spacing = ["0"]
 allowed_padding = ["0"]
 # tint_band = [0.14, 0.19]
 # prominent_requires_tint = true
 
 [i18n]
-enabled = true
-languages = ["en"]
-forbid_accents_in = ["en"]
+enabled = {i18n}
+languages = [{languages_str}]
+forbid_accents_in = [{forbid_accents_str}]
 check_placeholder_parity = true
 
 {catalog_block}
 
 [strings]
-enabled = true
-# comment_language = "en"
+enabled = {strings}
+{comment_lang_line}
 # max_comment_lines = 4
 
 [logs]
-enabled = true
+enabled = {logs}
 forbid_raw_print = true
-# log_language = "en"
+{log_lang_line}
 require_privacy_for_sensitive = true
 forbid_empty_log = true
 
 [swift]
-enabled = true
+enabled = {swift}
 max_file_lines = 400
 max_function_lines = 50
 max_type_lines = 250
 max_params = 8
 
 [numbers]
-enabled = true
+enabled = {numbers}
 allowed = ["0", "1", "-1", "2", "0.0", "0.5", "1.0", "100", "1000"]
 ignore_constants = true
 ignore_enum_cases = true
@@ -661,18 +990,34 @@ ignore_array_subscripts = true
 ignore_design_calls = true
 
 [tests]
-enabled = true
+enabled = {tests_enabled}
 
 [a11y]
-enabled = true
+enabled = {a11y}
 
 [spec]
-enabled = true
-{spec_file}
+enabled = {spec}
+{spec_file_line}
+{pbxproj_line}
 "#,
-        sources = sources.join(", "),
-        tests = tests.join(", "),
+        preset = opts.preset.as_str(),
+        strict = opts.strict,
+        design = opts.is_enabled(Category::Design),
+        i18n = opts.is_enabled(Category::I18n),
+        strings = opts.is_enabled(Category::Strings),
+        logs = opts.is_enabled(Category::Logs),
+        swift = opts.is_enabled(Category::Swift),
+        numbers = opts.is_enabled(Category::Numbers),
+        tests_enabled = opts.is_enabled(Category::Tests),
+        a11y = opts.is_enabled(Category::A11y),
+        spec = opts.is_enabled(Category::Spec),
     )
+}
+
+pub fn generate_starter_config(root: &Path) -> String {
+    let detection = detect_project(root);
+    let opts = InitOptions::from_detection(&detection, InitPreset::Standard);
+    render_config(&opts)
 }
 
 #[derive(Debug, Clone)]
