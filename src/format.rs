@@ -1,4 +1,4 @@
-use crate::diagnostic::{Category, Diagnostic, Severity};
+use crate::diagnostic::{Category, Diagnostic, Severity, ALL_RULES};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::IsTerminal;
@@ -19,6 +19,8 @@ pub enum OutputFormat {
     Github,
     /// Aggregate counts grouped by category and rule ID.
     Summary,
+    /// Static Analysis Results Interchange Format (SARIF 2.1.0) JSON.
+    Sarif,
 }
 
 impl OutputFormat {
@@ -30,8 +32,113 @@ impl OutputFormat {
             "json" => Some(OutputFormat::Json),
             "github" | "gha" => Some(OutputFormat::Github),
             "summary" | "stats" => Some(OutputFormat::Summary),
+            "sarif" => Some(OutputFormat::Sarif),
             _ => None,
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SarifLog<'a> {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    version: &'static str,
+    runs: [SarifRun<'a>; 1],
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRun<'a> {
+    tool: SarifTool,
+    results: Vec<SarifResult<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifDriver {
+    name: &'static str,
+    version: &'static str,
+    information_uri: &'static str,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRule {
+    id: &'static str,
+    short_description: SarifMessage<'static>,
+    default_configuration: SarifRuleConfig,
+    properties: SarifRuleProperties,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRuleConfig {
+    level: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifRuleProperties {
+    category: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResult<'a> {
+    rule_id: &'a str,
+    level: &'static str,
+    message: SarifMessage<'a>,
+    locations: [SarifLocation; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    properties: Option<SarifResultProperties<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifResultProperties<'a> {
+    hint: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifMessage<'a> {
+    text: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocation {
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPhysicalLocation {
+    artifact_location: SarifArtifactLocation,
+    region: SarifRegion,
+}
+
+#[derive(Debug, Serialize)]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRegion {
+    start_line: usize,
+    start_column: usize,
+}
+
+fn sarif_level(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "error",
+        Severity::Warning => "warning",
+        Severity::Info => "note",
+        Severity::Off => "none",
     }
 }
 
@@ -102,6 +209,18 @@ pub fn format_diagnostics(
                         "{} {}:{}:{} [{}] {}\n",
                         tag, p, d.line, d.col, d.rule, d.message
                     ));
+                }
+                if let Some(hint) = &d.hint {
+                    if !hint.trim().is_empty() {
+                        if color {
+                            out.push_str(&format!(
+                                "  \x1b[2;36mhint:\x1b[0m \x1b[2m{}\x1b[0m\n",
+                                hint
+                            ));
+                        } else {
+                            out.push_str(&format!("  hint: {}\n", hint));
+                        }
+                    }
                 }
             }
             out.push_str(&format!(
@@ -202,6 +321,67 @@ pub fn format_diagnostics(
                 }
             }
             out
+        }
+        OutputFormat::Sarif => {
+            let rules: Vec<SarifRule> = ALL_RULES
+                .iter()
+                .map(|r| SarifRule {
+                    id: r.id,
+                    short_description: SarifMessage {
+                        text: r.description,
+                    },
+                    default_configuration: SarifRuleConfig {
+                        level: sarif_level(r.default_severity),
+                        enabled: (r.default_severity == Severity::Off).then_some(false),
+                    },
+                    properties: SarifRuleProperties {
+                        category: r.category.as_str(),
+                    },
+                })
+                .collect();
+
+            let results: Vec<SarifResult<'_>> = diagnostics
+                .iter()
+                .filter(|d| d.severity != Severity::Off)
+                .map(|d| SarifResult {
+                    rule_id: &d.rule,
+                    level: sarif_level(d.severity),
+                    message: SarifMessage { text: &d.message },
+                    locations: [SarifLocation {
+                        physical_location: SarifPhysicalLocation {
+                            artifact_location: SarifArtifactLocation {
+                                uri: display_path(&d.path, root),
+                            },
+                            region: SarifRegion {
+                                start_line: d.line.max(1),
+                                start_column: d.col.max(1),
+                            },
+                        },
+                    }],
+                    properties: d
+                        .hint
+                        .as_deref()
+                        .filter(|h| !h.trim().is_empty())
+                        .map(|hint| SarifResultProperties { hint }),
+                })
+                .collect();
+
+            let log = SarifLog {
+                schema: "https://json.schemastore.org/sarif-2.1.0.json",
+                version: "2.1.0",
+                runs: [SarifRun {
+                    tool: SarifTool {
+                        driver: SarifDriver {
+                            name: "valint",
+                            version: env!("CARGO_PKG_VERSION"),
+                            information_uri: "https://github.com/ruivalente99/valint",
+                            rules,
+                        },
+                    },
+                    results,
+                }],
+            };
+            serde_json::to_string_pretty(&log).unwrap_or_else(|_| "{}".to_string()) + "\n"
         }
     }
 }
