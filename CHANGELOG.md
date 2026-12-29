@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `ValintEngine::check_source` for fast in-memory linting of Swift source buffers without touching the filesystem.
+- SARIF 2.1.0 output format (`--format sarif`) with rule metadata populated from `ALL_RULES`, plus inline hint rendering (`  hint: ...`) in `--format cli` output.
+- Baseline ratcheting via `--baseline <PATH>` and `--write-baseline <PATH>` (library export `valint::Baseline`), matching `(rel_path, rule, message)` fingerprints with multiplicity so line shifts do not invalidate baselines.
+- Incremental disk caching via `--cache` and `--cache-path <PATH>` (library exports `valint::LintCache`, `check_with_cache`, `CacheStats`), with FNV-1a 64-bit content hashing, atomic writes, and global invalidation when `.valintconfig`, catalogs, or spec files change.
+- Scoped & editor workflow flags: `--changed`, `--since <REF>` (combinable union), `--use-script-input-files` (Xcode `SCRIPT_INPUT_FILE_*` / `*.xcfilelist`), `--jobs <N>`, `--stdin`, and `--stdin-filename <PATH>` (wired directly to `ValintEngine::check_source`).
+- Deterministic lexer fuzz test suite (`tests/lexer_fuzz.rs`), performance/accuracy test suite (`tests/perf_accuracy.rs`), DX feature integration tests (`tests/dx_features.rs`), and `examples/bench_scan.rs` benchmark harness.
+
+### Changed
+- Replaced heap-allocated `Token.text: String` and duplicated `lines`/`code_lines` buffers in `src/lexer.rs` with zero-copy byte-offset tokens, `line_starts` slicing, a single comment-masked `code` buffer, and pre-computed `sig_tokens`.
+- Switched `ValintEngine::check` to a single streaming parallel Rayon pass that reads, lexes, checks, and immediately drops each `SwiftFile`, compiling checker contexts/globs/regexes once and sharing `.xcstrings` catalog keys read-only across threads.
+- Optimized `src/lang.rs` word detection with single-pass tokenization and `OnceLock<HashSet>` lookup, and pre-filtered `design` / `logs` / `strings` checkers to eliminate redundant regex work.
+
+### Fixed
+- Avoided false positives in `design` checkers from design-like snippets inside Swift string and regex literals.
+- Replaced line regexes in `logs` with token-based string and nested interpolation analysis supporting raw (`#"..."#`) and multiline (`"""..."""`) strings, and enabled `multi_line(true)` on `logger_set` so `^`-anchored custom `logger_patterns` match lines past line 1.
+- Fixed UTF-8 handling in the lexer's comment, escape, and string scanning fast paths and ensured valid UTF-8 preservation when masking comments to spaces.
+- Fixed cache global refresh when cold partial runs precede full runs, cross-file `i18n` refresh when Swift files are deleted, unnamed `--stdin` path scoping, and `--changed` + `--since` union handling.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

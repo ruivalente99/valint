@@ -33,7 +33,7 @@ Most Swift linters stop at formatting and style. **`valint`** catches the real s
 - **9 categories / 55 rules**: design tokens, `.xcstrings` localization catalogs, hardcoded strings & comment language, logging hygiene, Swift/SwiftUI best practices, magic numbers, test quality, accessibility heuristics, and XcodeGen project specs.
 - **Exact `.xcstrings` auto-fixer**: `valint fix` cleans auto comments, removes live `stale` markers, and syncs `%@` twins from `%lld` plural/unit entries while preserving Xcode's exact JSON formatting (`" : "`, 2-space indent, sorted keys).
 - **Generic & configurable**: override any rule or category severity (`error` / `warn` / `info` / `off`) in `.valintconfig`, configure legacy ignore aliases, and ban specific suppression markers.
-- **Multiple output formats**: `cli`, `xcode`, `json`, `github`, and `summary`.
+- **Multiple output formats**: `cli` (with inline remediation hints), `xcode`, `json`, `github`, `summary`, and `sarif` (SARIF 2.1.0).
 - **CLI + minimal Rust library**: disable the default `cli` feature to embed `valint` without pulling CLI dependencies.
 
 ## Installation
@@ -212,8 +212,18 @@ Recommendations detect missing/stale paths, unconfigured `.xcstrings` catalogs &
 
 - `--root <PATH>` — project root directory (defaults to `.`)
 - `--config <PATH>` — explicit path to `.valintconfig` (otherwise discovered upward from `--root`)
-- `--format <cli|xcode|json|github|summary>` — output format (default `cli`)
+- `--format <cli|xcode|json|github|summary|sarif>` — output format (default `cli`; `cli` renders diagnostic hints inline as `  hint: <text>`, and `sarif` emits SARIF 2.1.0 JSON)
 - `--strict` — treat warnings as errors
+- `--baseline <PATH>` — filter out diagnostics recorded in a baseline JSON file (matched by `(path, rule, message)` with multiplicity so line shifts do not break baselines)
+- `--write-baseline <PATH>` — write current diagnostics to a baseline JSON file and exit `0`
+- `--cache` — enable incremental disk caching at `<root>/.valintcache`
+- `--cache-path <PATH>` — explicit path to the incremental disk cache file (implies `--cache`)
+- `--changed` — lint only git-modified and untracked Swift files
+- `--since <REF>` — lint only Swift files changed since a git ref (e.g. `origin/main`); can be combined with `--changed`
+- `--use-script-input-files` — read Swift input paths from Xcode `SCRIPT_INPUT_FILE_*` / `SCRIPT_INPUT_FILE_LIST_*` environment variables
+- `--jobs <N>` — number of worker threads for Rayon parallel scanning (must be >= 1)
+- `--stdin` — read Swift source code from stdin (lints in-memory via `ValintEngine::check_source`)
+- `--stdin-filename <PATH>` — virtual filename relative to `--root` when using `--stdin` (defaults to `stdin.swift`; omits configured path-scoping filters when unset)
 - `--only <cat1,cat2>` / `--skip <cat1,cat2>` — (`check` only) filter categories
 
 > **Note:** `--format xcode` intentionally exits `0` so Xcode Build Phases can surface inline warnings/errors cleanly without aborting unrelated build steps.
@@ -467,7 +477,7 @@ fi
 
 Core types and helpers are re-exported directly from the crate root:
 
-`ValintEngine`, `CheckOptions`, `CheckReport`, `Config`, `DoctorIssue`, `CONFIG_FILE_NAME`, `Category`, `Diagnostic`, `RuleMeta`, `Severity`, `ALL_RULES`, `OutputFormat`, `format_diagnostics`, and `FixStats`.
+`ValintEngine` (including `ValintEngine::check_source` for in-memory linting), `CheckOptions`, `CheckReport`, `Config`, `DoctorIssue`, `CONFIG_FILE_NAME`, `Category`, `Diagnostic`, `RuleMeta`, `Severity`, `ALL_RULES`, `OutputFormat`, `format_diagnostics`, `FixStats`, `Baseline`, `LintCache`, `check_with_cache`, and `CacheStats`.
 
 ```rust
 use std::path::Path;

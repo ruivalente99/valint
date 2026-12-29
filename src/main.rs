@@ -5,11 +5,10 @@ use clap::{Args, Parser, Subcommand};
 use config_cli::ConfigAction;
 use console::style;
 use std::collections::HashSet;
-use std::fs;
 use std::io::{IsTerminal, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use valint::baseline::Baseline;
 use valint::cache::{check_with_cache, CACHE_FILE_NAME};
 use valint::config::{validate_config, CONFIG_FILE_NAME};
@@ -206,14 +205,6 @@ fn parse_categories(raw: &str) -> Result<HashSet<Category>, String> {
     Ok(set)
 }
 
-struct TempDirGuard(PathBuf);
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 fn sanitize_stdin_filename(raw: &str) -> Result<String, String> {
     let normalized = raw.replace('\\', "/");
     let mut parts = Vec::new();
@@ -280,7 +271,6 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
     let strict = run.strict || engine.config.project.strict;
 
     let mut report = if run.stdin {
-        // NOTE: can use ValintEngine::check_source after integration
         let mut source = String::new();
         if let Err(err) = std::io::stdin().read_to_string(&mut source) {
             eprintln!("error: failed to read stdin: {}", err);
@@ -294,26 +284,15 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
                     return ExitCode::from(2);
                 }
             };
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_root =
-            std::env::temp_dir().join(format!("valint-stdin-{}-{}", std::process::id(), stamp));
-        let target_path = tmp_root.join(&rel_name);
-        if let Some(parent) = target_path.parent() {
-            if let Err(err) = fs::create_dir_all(parent) {
-                eprintln!("error: failed to create temp directory: {}", err);
-                return ExitCode::from(1);
-            }
-        }
-        let _guard = TempDirGuard(tmp_root.clone());
-        if let Err(err) = fs::write(&target_path, source) {
-            eprintln!("error: failed to write temp stdin file: {}", err);
-            return ExitCode::from(1);
-        }
-        let mut stdin_cfg = engine.config.clone();
+        let mapped_path = engine.root.join(&rel_name);
+        let opts = CheckOptions {
+            only,
+            skip,
+            extra_paths: Vec::new(),
+            strict,
+        };
         if run.stdin_filename.is_none() {
+            let mut stdin_cfg = engine.config.clone();
             stdin_cfg.project.sources = vec![".".to_string()];
             stdin_cfg.design.paths.clear();
             stdin_cfg.design.tint_only_paths.clear();
@@ -324,25 +303,11 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
             stdin_cfg.swift.paths.clear();
             stdin_cfg.numbers.paths.clear();
             stdin_cfg.a11y.paths.clear();
+            let stdin_engine = ValintEngine::from_config(engine.root.clone(), stdin_cfg);
+            stdin_engine.check_source(&mapped_path, source, &opts)
+        } else {
+            engine.check_source(&mapped_path, source, &opts)
         }
-        let stdin_engine = ValintEngine::from_config(tmp_root.clone(), stdin_cfg);
-        let opts = CheckOptions {
-            only,
-            skip,
-            extra_paths: vec![rel_name.clone()],
-            strict,
-        };
-        let mut rep = stdin_engine.check(&opts);
-        let mapped_path = engine.root.join(&rel_name);
-        for d in &mut rep.diagnostics {
-            if d.path == target_path || d.path.starts_with(&tmp_root) {
-                let rel = d.path.strip_prefix(&tmp_root).unwrap_or(&d.path);
-                d.path = engine.root.join(rel);
-            } else if d.path == Path::new(&rel_name) {
-                d.path = mapped_path.clone();
-            }
-        }
-        rep
     } else {
         let start = Instant::now();
         let mut extra_paths = run.paths;

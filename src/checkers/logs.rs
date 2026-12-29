@@ -4,7 +4,7 @@ use crate::files::{compile_globs, file_matches_dir_or_glob};
 use crate::lang::matches_expected_language;
 use crate::lexer::{SwiftFile, Token, TokenKind};
 use globset::GlobSet;
-use regex::RegexSet;
+use regex::{RegexSet, RegexSetBuilder};
 
 struct ParsedStringLiteral {
     start_line: usize,
@@ -217,7 +217,10 @@ impl<'a> LogsContext<'a> {
             .filter(|p| regex::Regex::new(p).is_ok())
             .map(String::as_str)
             .collect();
-        let logger_set = RegexSet::new(valid_patterns).unwrap_or_else(|_| RegexSet::empty());
+        let logger_set = RegexSetBuilder::new(valid_patterns)
+            .multi_line(true)
+            .build()
+            .unwrap_or_else(|_| RegexSet::empty());
 
         Some(Self {
             config,
