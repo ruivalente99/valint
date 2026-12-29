@@ -77,7 +77,7 @@ valint --version
 
 ### Rust Library
 
-Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-only dependencies (`clap`, `cliclack`, `console`, `ctrlc`):
+Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-only dependencies (`clap`, `cliclack`, `console`, `ctrlc`, `flate2`, `ratatui`, `sha2`, `tar`, `ureq`):
 
 ```toml
 [dependencies]
@@ -95,56 +95,15 @@ valint fix      # auto-fix localization catalogs
 
 ## Interactive Setup (`valint init`)
 
-Running `valint init` in a terminal launches an interactive wizard that inspects your project layout — detecting Swift source directories, `Packages/*/Sources`, test directories, `.xcstrings` catalogs and their languages, `Package.swift`, `project.yml`, and `*.xcodeproj` — and writes a clean, validated `.valintconfig`.
+Running `valint init` in a terminal launches a full-screen interactive **`ratatui`** setup wizard with a live split-pane `.valintconfig` preview and real-time Doctor validation. It inspects your project layout — detecting Swift source directories, `Packages/*/Sources`, test directories, `.xcstrings` catalogs and their languages, `Package.swift`, `project.yml`, and `*.xcodeproj` — across 5 navigable steps:
 
-```text
-             _ _       _
-__   ____ _ | (_)_ __ | |_
-\ \ / / _` || | | '_ \| __|
- \ V / (_| || | | | | | |_
-  \_/ \__,_||_|_|_| |_|\__|
+1. **Preset** — shows the detected project summary and lets you switch between `Standard`, `Strict`, `Swift Package`, and `Minimal` with instant preview updates.
+2. **Paths & Languages** — inline editing (`e`/`i`) for source paths, test paths, and localization languages with live path existence checks (`✓` / `! missing`).
+3. **Lint Categories** — checklist of all 9 categories with live active rule tally (`X/9 categories · Y/55 rules active`), `Space` to toggle, `a` all, `n` none, `r` reset.
+4. **Options & Extras** — toggle strict mode, optional `.github/workflows/valint.yml` generation, Xcode Build Phase snippet (favoring `.valint/bin/valint`), and overwrite confirmation when `.valintconfig` already exists.
+5. **Review & Create** — displays a summary and full Doctor pre-flight report before writing `.valintconfig`.
 
-┌  valint v0.3.0 — Interactive setup wizard
-│
-◇  Detected project ──────────────────────────────────────╮
-│                                                         │
-│  Sources:     App                                       │
-│  Tests:       Tests                                     │
-│  Catalogs:    App/Resources/Localizable.xcstrings (1)   │
-│  Languages:   en, pt                                    │
-│  Project:     project.yml                               │
-├─────────────────────────────────────────────────────────╯
-│
-◇  Choose a setup preset
-│  Standard (recommended)
-│
-◇  Source paths (comma-separated)
-│  App
-│
-◇  Test paths (comma-separated, leave blank for none)
-│  Tests
-│
-◇  Optional extras
-│  Show Xcode Build Phase snippet
-│
-◆  Wrote /path/to/.valintconfig
-│
-◆  Doctor check passed — configuration is valid
-│
-◇  Next steps ──────────────────────────────────────────╮
-│                                                       │
-│  valint check    Run all enabled checks               │
-│  valint doctor   Validate config & referenced paths   │
-│  valint rules    Browse all available rules           │
-│  valint fix      Auto-fix .xcstrings catalogs         │
-├───────────────────────────────────────────────────────╯
-│
-└  All set! Configured .valintconfig successfully.
-```
-
-Named presets (`Standard`, `Strict`, `Swift Package`, `Minimal`) run a fast path (preset → source & test paths → optional extras → write & doctor check). Choosing **Custom** walks through full customization of lint categories, strict mode, and localization languages as well.
-
-The wizard also offers optional extras (`Generate GitHub Actions workflow (.github/workflows/valint.yml)` and `Show Xcode Build Phase snippet`), handles `Esc` / `Ctrl+C` cancellation cleanly (restoring the terminal cursor and exiting with code `130`), respects `NO_COLOR`, and falls back to non-interactive mode when stdin/stdout are not TTYs.
+On wide terminals (`>= 92` columns) the wizard and syntax-highlighted TOML preview sit side by side; on narrower terminals press `Tab` to toggle between them. Use `1`–`5` to jump directly between steps, `PgUp`/`PgDn` (or `Tab` + `↑/↓`) to scroll the preview, and `q` / `Esc` / `Ctrl+C` to cancel cleanly (exit code `130`). It respects `NO_COLOR` and falls back to non-interactive mode when stdin/stdout are not TTYs.
 
 ### Presets
 
@@ -188,6 +147,21 @@ valint config recommend --apply --yes        # apply all recommendations without
 
 Recommendations detect missing/stale paths, unconfigured `.xcstrings` catalogs & languages, `project.yml` / `.xcodeproj` files, SwiftUI vs pure SwiftPM projects, logging privacy gaps, and clean repositories ready for `project.strict = true`.
 
+## Upgrading (`valint upgrade`)
+
+Upgrade a global installation or install/upgrade a pinned project-local binary at `<root>/.valint/bin/valint`:
+
+```sh
+valint upgrade --check                  # check whether a newer release is available
+valint upgrade --global                 # upgrade the global valint binary
+valint upgrade --local                  # install/upgrade ./.valint/bin/valint
+valint upgrade --local --version 0.3.0  # pin a specific version locally
+valint upgrade --dir ~/.local/bin       # install to a custom directory
+valint upgrade --method cargo --global  # build and install via cargo install
+```
+
+In `--method auto` (default), `valint upgrade` downloads the matching prebuilt tarball from GitHub Releases, verifies its digest against `SHA256SUMS.txt` when present, extracts `valint`, installs it atomically with mode `0755`, and verifies `<bin> --version` — falling back to `cargo install` on platforms without prebuilt archives. Homebrew-managed installations (`/Cellar/valint/`) are detected and guarded unless `--force` or `--local` is passed.
+
 ## Commands
 
 | Command | Description |
@@ -207,6 +181,7 @@ Recommendations detect missing/stale paths, unconfigured `.xcstrings` catalogs &
 | `valint config [show\|get\|set\|unset\|rule\|enable\|disable\|recommend]` | Open interactive config studio, edit settings (preserving comments), or apply smart recommendations |
 | `valint rules [--category CAT] [--format cli\|json]` | List all rules, categories, default severities, and descriptions |
 | `valint doctor` | Validate `.valintconfig` paths, rule names, and regexes |
+| `valint upgrade [-g\|--global\|-l\|--local] [--check] [--version <VER>] [--dir <PATH>] [--method <auto\|release\|cargo>] [--force] [-y\|--yes]` | Upgrade global or project-local (`<root>/.valint/bin/valint`) binary with SHA-256 verification and Cargo fallback |
 
 ### Global Flags
 
@@ -459,10 +434,12 @@ Run `valint rules` (or `valint rules --format json`) for the live list.
 
 ```sh
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-if command -v valint >/dev/null 2>&1; then
+if [ -x "$SRCROOT/.valint/bin/valint" ]; then
+  "$SRCROOT/.valint/bin/valint" check --format xcode --root "$SRCROOT"
+elif command -v valint >/dev/null 2>&1; then
   valint check --only i18n,strings,logs --format xcode
 else
-  echo "warning: valint not installed — skipping build-phase lint"
+  echo "warning: valint not installed — run: valint upgrade --local"
 fi
 ```
 

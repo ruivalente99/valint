@@ -1,5 +1,7 @@
 mod config_cli;
 mod init;
+mod init_tui;
+mod upgrade;
 
 use clap::{Args, Parser, Subcommand};
 use config_cli::ConfigAction;
@@ -189,6 +191,8 @@ enum Commands {
         #[arg(long)]
         config: Option<PathBuf>,
     },
+    /// Upgrade global or project-local valint binary
+    Upgrade(upgrade::UpgradeArgs),
 }
 
 fn parse_categories(raw: &str) -> Result<HashSet<Category>, String> {
@@ -638,5 +642,6 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
         }
+        Commands::Upgrade(args) => upgrade::run_upgrade(args),
     }
 }
