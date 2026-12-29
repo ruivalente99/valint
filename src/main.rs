@@ -312,7 +312,20 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
             eprintln!("error: failed to write temp stdin file: {}", err);
             return ExitCode::from(1);
         }
-        let stdin_engine = ValintEngine::from_config(tmp_root.clone(), engine.config.clone());
+        let mut stdin_cfg = engine.config.clone();
+        if run.stdin_filename.is_none() {
+            stdin_cfg.project.sources = vec![".".to_string()];
+            stdin_cfg.design.paths.clear();
+            stdin_cfg.design.tint_only_paths.clear();
+            stdin_cfg.design.system_colors_paths.clear();
+            stdin_cfg.strings.ui_paths.clear();
+            stdin_cfg.strings.comment_paths.clear();
+            stdin_cfg.logs.paths.clear();
+            stdin_cfg.swift.paths.clear();
+            stdin_cfg.numbers.paths.clear();
+            stdin_cfg.a11y.paths.clear();
+        }
+        let stdin_engine = ValintEngine::from_config(tmp_root.clone(), stdin_cfg);
         let opts = CheckOptions {
             only,
             skip,
@@ -335,8 +348,18 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
         let mut extra_paths = run.paths;
         let filtered_by_env = run.changed || run.since.is_some() || run.use_script_input_files;
 
-        if run.changed || run.since.is_some() {
-            match git_changed_swift_files(&engine.root, run.since.as_deref()) {
+        if run.changed {
+            match git_changed_swift_files(&engine.root, None) {
+                Ok(changed) => extra_paths.extend(changed),
+                Err(err) => {
+                    eprintln!("error: {}", err);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+
+        if let Some(ref git_ref) = run.since {
+            match git_changed_swift_files(&engine.root, Some(git_ref)) {
                 Ok(changed) => extra_paths.extend(changed),
                 Err(err) => {
                     eprintln!("error: {}", err);

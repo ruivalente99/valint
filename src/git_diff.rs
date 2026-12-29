@@ -90,7 +90,14 @@ pub fn git_changed_swift_files(
             let output = Command::new("git")
                 .arg("-C")
                 .arg(root)
-                .args(["diff", "--name-only", "--diff-filter=ACMR", "-z", git_ref])
+                .args([
+                    "diff",
+                    "--name-only",
+                    "--diff-filter=ACMR",
+                    "-z",
+                    git_ref,
+                    "--",
+                ])
                 .output()
                 .map_err(|e| format!("failed to invoke git diff: {}", e))?;
             if !output.status.success() {

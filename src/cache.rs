@@ -43,6 +43,9 @@ pub struct LintCache {
     /// Diagnostics not tied to a discovered Swift file (e.g. `.xcstrings` or `spec` findings).
     #[serde(default)]
     pub global_diagnostics: Vec<Diagnostic>,
+    /// `true` once a full run has populated `global_diagnostics`.
+    #[serde(default)]
+    pub has_global_diagnostics: bool,
 }
 
 fn default_version() -> u32 {
@@ -68,6 +71,7 @@ impl LintCache {
             global_fingerprint,
             files: BTreeMap::new(),
             global_diagnostics: Vec::new(),
+            has_global_diagnostics: false,
         }
     }
 
@@ -162,6 +166,9 @@ pub fn compute_global_fingerprint(engine: &ValintEngine, opts: &CheckOptions) ->
 
     hash_bytes(&mut hash, b"valint-version");
     hash_bytes(&mut hash, env!("CARGO_PKG_VERSION").as_bytes());
+
+    hash_bytes(&mut hash, b"root");
+    hash_bytes(&mut hash, engine.root.to_string_lossy().as_bytes());
 
     hash_bytes(&mut hash, b"categories");
     for &cat in Category::ALL {
@@ -362,8 +369,22 @@ pub fn check_with_cache(
     };
 
     let is_full_run = opts.extra_paths.is_empty();
+    let i18n_needs_refresh = opts.includes(Category::I18n)
+        && engine.config.is_category_enabled(Category::I18n)
+        && !engine.config.i18n.catalogs.is_empty();
+    let spec_needs_refresh = opts.includes(Category::Spec)
+        && engine.config.is_category_enabled(Category::Spec)
+        && (engine.config.spec.spec_file.is_some() || engine.config.spec.pbxproj_file.is_some());
+    let cross_file_active = i18n_needs_refresh || spec_needs_refresh;
+    let files_deleted = is_full_run
+        && cache
+            .files
+            .keys()
+            .any(|k| !discovered_set.contains(k.as_str()));
+    let needs_global_refresh =
+        is_full_run && cross_file_active && (!cache.has_global_diagnostics || files_deleted);
 
-    if dirty_paths.is_empty() && !invalidated {
+    if dirty_paths.is_empty() && !invalidated && !needs_global_refresh {
         // Refresh mtime/size for any content-hash hits so subsequent runs skip reading.
         let mut metadata_updated = false;
         for p in &probes {
@@ -414,14 +435,10 @@ pub fn check_with_cache(
         ));
     }
 
-    let i18n_needs_refresh = opts.includes(Category::I18n)
-        && engine.config.is_category_enabled(Category::I18n)
-        && !engine.config.i18n.catalogs.is_empty();
-    let spec_needs_refresh = opts.includes(Category::Spec)
-        && engine.config.is_category_enabled(Category::Spec)
-        && (engine.config.spec.spec_file.is_some() || engine.config.spec.pbxproj_file.is_some());
-
-    let do_full_refresh = is_full_run && (invalidated || i18n_needs_refresh || spec_needs_refresh);
+    let do_full_refresh = is_full_run
+        && (invalidated
+            || (cross_file_active
+                && (!dirty_paths.is_empty() || files_deleted || !cache.has_global_diagnostics)));
 
     let fresh_report = if do_full_refresh {
         engine.check(opts)
@@ -466,6 +483,7 @@ pub fn check_with_cache(
         cache.global_fingerprint = global_fp;
         cache.files = new_files;
         cache.global_diagnostics = global_diags;
+        cache.has_global_diagnostics = true;
         cache.save(cache_path)?;
 
         let mut diagnostics = Vec::new();

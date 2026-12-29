@@ -10,8 +10,8 @@ use valint::baseline::Baseline;
 use valint::cache::{check_with_cache, fnv1a64, LintCache, CACHE_FILE_NAME};
 use valint::git_diff::{git_changed_swift_files, xcode_script_input_files_from};
 use valint::{
-    format_diagnostics, Category, CheckOptions, Config, Diagnostic, OutputFormat, Severity,
-    ValintEngine, ALL_RULES,
+    format_diagnostics, Category, CheckOptions, Diagnostic, OutputFormat, Severity, ValintEngine,
+    ALL_RULES,
 };
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -718,8 +718,217 @@ fn cli_baseline_cache_jobs_sarif_and_stdin() {
         .unwrap();
     assert_eq!(bad_jobs.status.code(), Some(2));
 
-    // 5. Make sure Config default builds cleanly for reference
-    let _ = Config::default();
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cache_cold_partial_run_does_not_poison_full_run_global_diagnostics() {
+    let root = temp_dir("cache-partial-poison");
+    let cache_path = root.join(CACHE_FILE_NAME);
+    write_file(
+        &root,
+        ".valintconfig",
+        r#"
+[project]
+sources = ["Sources"]
+
+[i18n]
+languages = ["en", "pt"]
+[[i18n.catalogs]]
+path = "Resources/Localizable.xcstrings"
+"#,
+    );
+    write_file(&root, "Sources/App.swift", "let x = \"hello\"\n");
+    write_file(
+        &root,
+        "Resources/Localizable.xcstrings",
+        r#"{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "hello" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Hello" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}"#,
+    );
+
+    let engine = ValintEngine::from_root(&root, None).unwrap();
+
+    // First run on a cold cache is partial (extra_paths non-empty)
+    let partial_opts = CheckOptions::default()
+        .with_only([Category::I18n])
+        .with_extra_paths(["Sources/App.swift"]);
+    let (_partial_rep, partial_stats) =
+        check_with_cache(&engine, &partial_opts, &cache_path).unwrap();
+    assert!(partial_stats.invalidated);
+    let saved = LintCache::load(&cache_path).unwrap();
+    assert!(!saved.has_global_diagnostics);
+
+    // Subsequent full run must NOT drop catalog diagnostics even though App.swift hits cache
+    let full_opts = CheckOptions::default().with_only([Category::I18n]);
+    let (full_rep, full_stats) = check_with_cache(&engine, &full_opts, &cache_path).unwrap();
+    assert!(!full_stats.invalidated);
+    assert!(
+        full_rep
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "i18n/missing-translation"),
+        "full run must preserve catalog diagnostics after cold partial run"
+    );
+    let saved_after = LintCache::load(&cache_path).unwrap();
+    assert!(saved_after.has_global_diagnostics);
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cache_deleting_swift_file_refreshes_cross_file_i18n_diagnostics() {
+    let root = temp_dir("cache-delete-refresh");
+    let cache_path = root.join(CACHE_FILE_NAME);
+    write_file(
+        &root,
+        ".valintconfig",
+        r#"
+[project]
+sources = ["Sources"]
+
+[rules]
+"i18n/orphan-key" = "warning"
+
+[i18n]
+languages = ["en"]
+[[i18n.catalogs]]
+path = "Resources/Localizable.xcstrings"
+check_orphans = true
+"#,
+    );
+    write_file(&root, "Sources/Keep.swift", "let k = \"kept\"\n");
+    write_file(&root, "Sources/Drop.swift", "let d = \"dropped\"\n");
+    write_file(
+        &root,
+        "Resources/Localizable.xcstrings",
+        r#"{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "kept" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Kept" } }
+      }
+    },
+    "dropped" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Dropped" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}"#,
+    );
+
+    let engine = ValintEngine::from_root(&root, None).unwrap();
+    let opts = CheckOptions::default().with_only([Category::I18n]);
+
+    // Warm run: both keys referenced, no orphans
+    let (r1, _s1) = check_with_cache(&engine, &opts, &cache_path).unwrap();
+    assert!(r1.diagnostics.iter().all(|d| d.rule != "i18n/orphan-key"));
+
+    // Delete Drop.swift without modifying Keep.swift -> must refresh i18n and report orphan
+    fs::remove_file(root.join("Sources/Drop.swift")).unwrap();
+    let (r2, s2) = check_with_cache(&engine, &opts, &cache_path).unwrap();
+    assert_eq!(s2.hits, 1);
+    assert_eq!(s2.misses, 0);
+    assert!(
+        r2.diagnostics
+            .iter()
+            .any(|d| d.rule == "i18n/orphan-key" && d.message.contains("dropped")),
+        "deleting a Swift file must trigger i18n cross-file refresh"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn cli_stdin_without_filename_and_combined_changed_since() {
+    let root = temp_dir("cli-stdin-and-git-union");
+    write_file(
+        &root,
+        ".valintconfig",
+        r#"
+[project]
+sources = ["Sources"]
+"#,
+    );
+    write_file(&root, "Sources/Base.swift", "let base = 1\n");
+
+    // 1. --stdin without --stdin-filename must still lint despite sources = ["Sources"]
+    let mut child = Command::new(valint_bin())
+        .args([
+            "check",
+            "--root",
+            root.to_str().unwrap(),
+            "--only",
+            "swift",
+            "--stdin",
+            "--format",
+            "json",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"func s() { let _ = try! oops() }\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["files_scanned"], 1);
+    assert_eq!(json["diagnostics"][0]["rule"], "swift/force-try");
+    assert!(json["diagnostics"][0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("stdin.swift"));
+
+    // 2. --changed + --since together must union committed diff and untracked files
+    run_git(&root, &["init", "-b", "main"]);
+    run_git(&root, &["config", "user.email", "test@example.com"]);
+    run_git(&root, &["config", "user.name", "Valint Test"]);
+    run_git(&root, &["add", "."]);
+    run_git(&root, &["commit", "-m", "initial"]);
+    run_git(&root, &["tag", "base"]);
+
+    write_file(&root, "Sources/Committed.swift", "let _ = try! a()\n");
+    run_git(&root, &["add", "Sources/Committed.swift"]);
+    run_git(&root, &["commit", "-m", "committed change"]);
+
+    write_file(&root, "Sources/Untracked.swift", "let _ = b as! Int\n");
+
+    let union_out = Command::new(valint_bin())
+        .args([
+            "check",
+            "--root",
+            root.to_str().unwrap(),
+            "--only",
+            "swift",
+            "--changed",
+            "--since",
+            "base",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(union_out.status.code(), Some(1));
+    let union_json: Value = serde_json::from_slice(&union_out.stdout).unwrap();
+    assert_eq!(union_json["files_scanned"], 2);
+    assert_eq!(union_json["diagnostics"].as_array().unwrap().len(), 2);
 
     let _ = fs::remove_dir_all(&root);
 }
