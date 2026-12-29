@@ -15,7 +15,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! valint = { version = "0.3", default-features = false }
+//! valint = { version = "0.4", default-features = false }
 //! ```
 //!
 //! # Quickstart

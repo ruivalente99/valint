@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Added
 - `valint upgrade` command supporting global (`--global`), project-local (`--local` at `<root>/.valint/bin/valint`), and custom directory (`--dir`) installs/upgrades, with `--check`, `--version`, `--force`, `--yes`, and `--method <auto|release|cargo>`, SHA-256 verification against `SHA256SUMS.txt`, atomic binary replacement, Homebrew management detection, and `tests/cli_upgrade.rs`.
 - Full-screen interactive `ratatui` setup wizard (`src/init_tui.rs`) for `valint init` with 5 navigable steps (`Preset`, `Paths`, `Categories`, `Options`, `Review`), live split-pane syntax-highlighted `.valintconfig` preview, live Doctor validation, inline path existence checks, responsive narrow-terminal layout (`Tab` to toggle preview), and `NO_COLOR` support.

@@ -81,7 +81,7 @@ Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-onl
 
 ```toml
 [dependencies]
-valint = { version = "0.3", default-features = false }
+valint = { version = "0.4", default-features = false }
 ```
 
 ## Quickstart
@@ -155,7 +155,7 @@ Upgrade a global installation or install/upgrade a pinned project-local binary a
 valint upgrade --check                  # check whether a newer release is available
 valint upgrade --global                 # upgrade the global valint binary
 valint upgrade --local                  # install/upgrade ./.valint/bin/valint
-valint upgrade --local --version 0.3.0  # pin a specific version locally
+valint upgrade --local --version 0.4.0  # pin a specific version locally
 valint upgrade --dir ~/.local/bin       # install to a custom directory
 valint upgrade --method cargo --global  # build and install via cargo install
 ```
