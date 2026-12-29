@@ -5,13 +5,18 @@ use clap::{Args, Parser, Subcommand};
 use config_cli::ConfigAction;
 use console::style;
 use std::collections::HashSet;
-use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::fs;
+use std::io::{IsTerminal, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use valint::baseline::Baseline;
+use valint::cache::{check_with_cache, CACHE_FILE_NAME};
 use valint::config::{validate_config, CONFIG_FILE_NAME};
 use valint::diagnostic::{Category, RuleMeta, Severity, ALL_RULES};
 use valint::format::{format_diagnostics, OutputFormat};
-use valint::{CheckOptions, ValintEngine};
+use valint::git_diff::{git_changed_swift_files, xcode_script_input_files};
+use valint::{CheckOptions, CheckReport, ValintEngine};
 
 fn use_color() -> bool {
     std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
@@ -41,13 +46,53 @@ struct RunArgs {
     #[arg(long)]
     config: Option<PathBuf>,
 
-    /// Output format: cli | xcode | json | github | summary
+    /// Output format: cli | xcode | json | github | summary | sarif
     #[arg(long, default_value = "cli")]
     format: String,
 
     /// Treat warnings as errors
     #[arg(long)]
     strict: bool,
+
+    /// Filter out diagnostics recorded in this baseline JSON file
+    #[arg(long)]
+    baseline: Option<PathBuf>,
+
+    /// Write current diagnostics to a baseline JSON file and exit 0
+    #[arg(long)]
+    write_baseline: Option<PathBuf>,
+
+    /// Enable incremental disk cache at <root>/.valintcache
+    #[arg(long)]
+    cache: bool,
+
+    /// Explicit path to incremental disk cache file (implies --cache)
+    #[arg(long)]
+    cache_path: Option<PathBuf>,
+
+    /// Lint only git-modified and untracked Swift files
+    #[arg(long)]
+    changed: bool,
+
+    /// Lint only Swift files changed since a git ref (e.g. origin/main)
+    #[arg(long)]
+    since: Option<String>,
+
+    /// Read Swift input paths from Xcode SCRIPT_INPUT_FILE_* environment variables
+    #[arg(long)]
+    use_script_input_files: bool,
+
+    /// Number of worker threads for Rayon parallel scanning
+    #[arg(long)]
+    jobs: Option<usize>,
+
+    /// Read Swift source code from stdin
+    #[arg(long)]
+    stdin: bool,
+
+    /// Virtual filename relative to root when using --stdin (default: stdin.swift)
+    #[arg(long)]
+    stdin_filename: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -161,17 +206,68 @@ fn parse_categories(raw: &str) -> Result<HashSet<Category>, String> {
     Ok(set)
 }
 
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn sanitize_stdin_filename(raw: &str) -> Result<String, String> {
+    let normalized = raw.replace('\\', "/");
+    let mut parts = Vec::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg.to_string_lossy().to_string()),
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            Component::ParentDir => {
+                return Err(format!(
+                    "invalid --stdin-filename `{}`: parent directory traversal is not allowed",
+                    raw
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        Ok("stdin.swift".to_string())
+    } else {
+        Ok(parts.join("/"))
+    }
+}
+
+fn dedup_paths(paths: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for p in paths {
+        if seen.insert(p.clone()) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Category>) -> ExitCode {
     let format = match OutputFormat::parse(&run.format) {
         Some(f) => f,
         None => {
             eprintln!(
-                "error: unknown format `{}` (valid: cli, xcode, json, github, summary)",
+                "error: unknown format `{}` (valid: cli, xcode, json, github, summary, sarif)",
                 run.format
             );
             return ExitCode::from(2);
         }
     };
+
+    if let Some(jobs) = run.jobs {
+        if jobs == 0 {
+            eprintln!("error: --jobs must be at least 1");
+            return ExitCode::from(2);
+        }
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(jobs)
+            .build_global();
+    }
 
     let engine = match ValintEngine::from_root(&run.root, run.config.as_deref()) {
         Ok(e) => e,
@@ -182,14 +278,162 @@ fn run_check(run: RunArgs, only: Option<HashSet<Category>>, skip: HashSet<Catego
     };
 
     let strict = run.strict || engine.config.project.strict;
-    let opts = CheckOptions {
-        only,
-        skip,
-        extra_paths: run.paths,
-        strict,
+
+    let mut report = if run.stdin {
+        // NOTE: can use ValintEngine::check_source after integration
+        let mut source = String::new();
+        if let Err(err) = std::io::stdin().read_to_string(&mut source) {
+            eprintln!("error: failed to read stdin: {}", err);
+            return ExitCode::from(1);
+        }
+        let rel_name =
+            match sanitize_stdin_filename(run.stdin_filename.as_deref().unwrap_or("stdin.swift")) {
+                Ok(name) => name,
+                Err(err) => {
+                    eprintln!("error: {}", err);
+                    return ExitCode::from(2);
+                }
+            };
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp_root =
+            std::env::temp_dir().join(format!("valint-stdin-{}-{}", std::process::id(), stamp));
+        let target_path = tmp_root.join(&rel_name);
+        if let Some(parent) = target_path.parent() {
+            if let Err(err) = fs::create_dir_all(parent) {
+                eprintln!("error: failed to create temp directory: {}", err);
+                return ExitCode::from(1);
+            }
+        }
+        let _guard = TempDirGuard(tmp_root.clone());
+        if let Err(err) = fs::write(&target_path, source) {
+            eprintln!("error: failed to write temp stdin file: {}", err);
+            return ExitCode::from(1);
+        }
+        let mut stdin_cfg = engine.config.clone();
+        if run.stdin_filename.is_none() {
+            stdin_cfg.project.sources = vec![".".to_string()];
+            stdin_cfg.design.paths.clear();
+            stdin_cfg.design.tint_only_paths.clear();
+            stdin_cfg.design.system_colors_paths.clear();
+            stdin_cfg.strings.ui_paths.clear();
+            stdin_cfg.strings.comment_paths.clear();
+            stdin_cfg.logs.paths.clear();
+            stdin_cfg.swift.paths.clear();
+            stdin_cfg.numbers.paths.clear();
+            stdin_cfg.a11y.paths.clear();
+        }
+        let stdin_engine = ValintEngine::from_config(tmp_root.clone(), stdin_cfg);
+        let opts = CheckOptions {
+            only,
+            skip,
+            extra_paths: vec![rel_name.clone()],
+            strict,
+        };
+        let mut rep = stdin_engine.check(&opts);
+        let mapped_path = engine.root.join(&rel_name);
+        for d in &mut rep.diagnostics {
+            if d.path == target_path || d.path.starts_with(&tmp_root) {
+                let rel = d.path.strip_prefix(&tmp_root).unwrap_or(&d.path);
+                d.path = engine.root.join(rel);
+            } else if d.path == Path::new(&rel_name) {
+                d.path = mapped_path.clone();
+            }
+        }
+        rep
+    } else {
+        let start = Instant::now();
+        let mut extra_paths = run.paths;
+        let filtered_by_env = run.changed || run.since.is_some() || run.use_script_input_files;
+
+        if run.changed {
+            match git_changed_swift_files(&engine.root, None) {
+                Ok(changed) => extra_paths.extend(changed),
+                Err(err) => {
+                    eprintln!("error: {}", err);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+
+        if let Some(ref git_ref) = run.since {
+            match git_changed_swift_files(&engine.root, Some(git_ref)) {
+                Ok(changed) => extra_paths.extend(changed),
+                Err(err) => {
+                    eprintln!("error: {}", err);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+
+        if run.use_script_input_files {
+            extra_paths.extend(xcode_script_input_files(&engine.root));
+        }
+
+        let extra_paths = dedup_paths(extra_paths);
+
+        if filtered_by_env && extra_paths.is_empty() {
+            CheckReport {
+                diagnostics: Vec::new(),
+                files_scanned: 0,
+                elapsed: start.elapsed(),
+            }
+        } else {
+            let opts = CheckOptions {
+                only,
+                skip,
+                extra_paths,
+                strict,
+            };
+            let cache_path = run
+                .cache_path
+                .clone()
+                .or_else(|| run.cache.then(|| engine.root.join(CACHE_FILE_NAME)));
+            if let Some(cp) = cache_path {
+                match check_with_cache(&engine, &opts, &cp) {
+                    Ok((rep, _stats)) => rep,
+                    Err(err) => {
+                        eprintln!("error: {}", err);
+                        return ExitCode::from(1);
+                    }
+                }
+            } else {
+                engine.check(&opts)
+            }
+        }
     };
 
-    let report = engine.check(&opts);
+    if let Some(baseline_out) = run.write_baseline {
+        let baseline = Baseline::from_diagnostics(&engine.root, &report.diagnostics);
+        if let Err(err) = baseline.save(&baseline_out) {
+            eprintln!("error: {}", err);
+            return ExitCode::from(1);
+        }
+        eprintln!(
+            "valint: wrote baseline ({} entries) to {}",
+            baseline.total_count(),
+            baseline_out.display()
+        );
+        return ExitCode::SUCCESS;
+    }
+
+    if let Some(baseline_in) = run.baseline {
+        let baseline = match Baseline::load(&baseline_in) {
+            Ok(b) => b,
+            Err(err) => {
+                eprintln!("error: {}", err);
+                return ExitCode::from(2);
+            }
+        };
+        let (remaining, suppressed) = baseline.filter(&engine.root, &report.diagnostics);
+        report.diagnostics = remaining;
+        if suppressed > 0 && matches!(format, OutputFormat::Cli | OutputFormat::Summary) {
+            eprintln!("valint: suppressed {} baselined diagnostic(s)", suppressed);
+        }
+    }
+
     let rendered = format_diagnostics(
         &report.diagnostics,
         format,

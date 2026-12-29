@@ -99,15 +99,20 @@
 //! - [`lexer`]: Single-pass Swift tokenizer/scanner capturing literals,
 //!   comments, declarations, and inline ignore directives.
 
+pub mod baseline;
+pub mod cache;
 pub mod checkers;
 pub mod config;
 pub mod config_ops;
 pub mod diagnostic;
 pub mod files;
 pub mod format;
+pub mod git_diff;
 pub mod lang;
 pub mod lexer;
 
+pub use baseline::Baseline;
+pub use cache::{check_with_cache, CacheStats, LintCache};
 pub use checkers::i18n::FixStats;
 pub use config::{Config, DoctorIssue, CONFIG_FILE_NAME};
 pub use config_ops::{
