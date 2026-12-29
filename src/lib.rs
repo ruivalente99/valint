@@ -118,10 +118,12 @@ pub use config_ops::{
 pub use diagnostic::{Category, Diagnostic, RuleMeta, Severity, ALL_RULES};
 pub use format::{format_diagnostics, OutputFormat};
 
-use files::{compile_globs, discover_swift_files, load_swift_files_parallel};
+use files::{compile_globs, discover_swift_files, file_matches_dir_or_glob, rel_string};
 use lexer::SwiftFile;
-use std::collections::{BTreeMap, HashSet};
+use rayon::prelude::*;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Runtime options controlling which categories and paths [`ValintEngine::check`] runs.
@@ -287,84 +289,13 @@ impl ValintEngine {
         dirs
     }
 
-    fn load_files(&self, opts: &CheckOptions) -> BTreeMap<String, SwiftFile> {
+    fn discover_paths(&self, opts: &CheckOptions) -> Vec<PathBuf> {
         let dirs = self.collect_all_dirs(opts);
         let exclude = compile_globs(&self.config.project.exclude);
-        let discovered = discover_swift_files(&self.root, &dirs, &exclude);
-        load_swift_files_parallel(
-            &self.root,
-            &discovered,
-            &self.config.project.ignore_aliases,
-            &self.config.project.forbidden_ignores,
-        )
+        discover_swift_files(&self.root, &dirs, &exclude)
     }
 
-    /// Runs all enabled lint categories according to `opts` and returns a [`CheckReport`].
-    ///
-    /// Diagnostics in the returned report are sorted deterministically by file
-    /// path, line, column, and rule ID.
-    pub fn check(&self, opts: &CheckOptions) -> CheckReport {
-        let start = Instant::now();
-        let loaded = self.load_files(opts);
-        let files: Vec<&SwiftFile> = loaded.values().collect();
-        let files_scanned = files.len();
-
-        let mut diagnostics = Vec::new();
-
-        // Always load catalog keys if i18n, strings, or a11y will run
-        let run_i18n = opts.includes(Category::I18n);
-        let run_strings = opts.includes(Category::Strings);
-        let run_a11y = opts.includes(Category::A11y);
-        let (i18n_diags, catalog_keys) = if run_i18n || run_strings || run_a11y {
-            let src_globs = compile_globs(&self.config.project.sources);
-            let src_files: Vec<&SwiftFile> = files
-                .iter()
-                .copied()
-                .filter(|f| {
-                    files::file_matches_dir_or_glob(
-                        &f.rel_path,
-                        &self.config.project.sources,
-                        &src_globs,
-                    )
-                })
-                .collect();
-            let (d, keys) = checkers::i18n::check(&self.root, &self.config, &src_files);
-            (if run_i18n { d } else { Vec::new() }, keys)
-        } else {
-            (Vec::new(), HashSet::new())
-        };
-        diagnostics.extend(i18n_diags);
-
-        if opts.includes(Category::Design) {
-            diagnostics.extend(checkers::design::check(&self.config, &files));
-        }
-        if run_strings {
-            diagnostics.extend(checkers::strings::check(
-                &self.config,
-                &files,
-                &catalog_keys,
-            ));
-        }
-        if opts.includes(Category::Logs) {
-            diagnostics.extend(checkers::logs::check(&self.config, &files));
-        }
-        if opts.includes(Category::Swift) {
-            diagnostics.extend(checkers::swift::check(&self.config, &files));
-        }
-        if opts.includes(Category::Numbers) {
-            diagnostics.extend(checkers::numbers::check(&self.config, &files));
-        }
-        if opts.includes(Category::Tests) {
-            diagnostics.extend(checkers::tests::check(&self.config, &files));
-        }
-        if run_a11y {
-            diagnostics.extend(checkers::a11y::check(&self.config, &files, &catalog_keys));
-        }
-        if opts.includes(Category::Spec) {
-            diagnostics.extend(checkers::spec::check(&self.root, &self.config));
-        }
-
-        // Deterministic output order: path, line, col, rule
+    fn sort_diagnostics(diagnostics: &mut [Diagnostic]) {
         diagnostics.sort_by(|a, b| {
             a.path
                 .cmp(&b.path)
@@ -372,10 +303,225 @@ impl ValintEngine {
                 .then_with(|| a.col.cmp(&b.col))
                 .then_with(|| a.rule.cmp(&b.rule))
         });
+    }
+
+    /// Runs all enabled lint categories according to `opts` and returns a [`CheckReport`].
+    ///
+    /// Files are read, lexed, checked across all enabled categories, and immediately
+    /// dropped in a single streaming Rayon pass to keep peak memory low. Diagnostics
+    /// in the returned report are sorted deterministically by file path, line, column,
+    /// and rule ID.
+    pub fn check(&self, opts: &CheckOptions) -> CheckReport {
+        let start = Instant::now();
+        let discovered = self.discover_paths(opts);
+
+        let run_i18n = opts.includes(Category::I18n);
+        let run_design = opts.includes(Category::Design);
+        let run_strings = opts.includes(Category::Strings);
+        let run_logs = opts.includes(Category::Logs);
+        let run_swift = opts.includes(Category::Swift);
+        let run_numbers = opts.includes(Category::Numbers);
+        let run_tests = opts.includes(Category::Tests);
+        let run_a11y = opts.includes(Category::A11y);
+        let run_spec = opts.includes(Category::Spec);
+
+        // Load catalog keys and catalog-only i18n checks once upfront so read-only
+        // lookup structures are shared across Rayon worker threads.
+        let catalog_state = if run_i18n || run_strings || run_a11y {
+            Some(checkers::i18n::CatalogState::load(
+                &self.root,
+                &self.config,
+                run_i18n,
+            ))
+        } else {
+            None
+        };
+        let empty_keys = HashSet::new();
+        let catalog_keys = catalog_state
+            .as_ref()
+            .map(|s| &s.catalog_keys)
+            .unwrap_or(&empty_keys);
+
+        let design_ctx = if run_design {
+            checkers::design::DesignContext::new(&self.config)
+        } else {
+            None
+        };
+        let strings_ctx = if run_strings {
+            checkers::strings::StringsContext::new(&self.config, catalog_keys)
+        } else {
+            None
+        };
+        let logs_ctx = if run_logs {
+            checkers::logs::LogsContext::new(&self.config)
+        } else {
+            None
+        };
+        let swift_ctx = if run_swift {
+            checkers::swift::SwiftContext::new(&self.config)
+        } else {
+            None
+        };
+        let numbers_ctx = if run_numbers {
+            checkers::numbers::NumbersContext::new(&self.config)
+        } else {
+            None
+        };
+        let tests_ctx = if run_tests {
+            checkers::tests::TestsContext::new(&self.config)
+        } else {
+            None
+        };
+        let a11y_ctx = if run_a11y {
+            checkers::a11y::A11yContext::new(&self.config, catalog_keys)
+        } else {
+            None
+        };
+
+        let src_globs = catalog_state
+            .as_ref()
+            .filter(|s| s.needs_source_scan())
+            .map(|_| compile_globs(&self.config.project.sources));
+
+        let files_scanned = AtomicUsize::new(0);
+
+        let mut diagnostics: Vec<Diagnostic> = discovered
+            .par_iter()
+            .fold(Vec::new, |mut acc, path| {
+                let Ok(file) = SwiftFile::load(
+                    path,
+                    &self.root,
+                    &self.config.project.ignore_aliases,
+                    &self.config.project.forbidden_ignores,
+                ) else {
+                    return acc;
+                };
+                files_scanned.fetch_add(1, Ordering::Relaxed);
+
+                if let (Some(ref state), Some(ref sglobs)) = (&catalog_state, &src_globs) {
+                    if file_matches_dir_or_glob(
+                        &file.rel_path,
+                        &self.config.project.sources,
+                        sglobs,
+                    ) {
+                        state.record_file_references(&file);
+                    }
+                }
+
+                if let Some(ref ctx) = design_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = strings_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = logs_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = swift_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = numbers_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = tests_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+                if let Some(ref ctx) = a11y_ctx {
+                    ctx.check_file(&file, &mut acc);
+                }
+
+                acc
+            })
+            .reduce(Vec::new, |mut a, b| {
+                a.extend(b);
+                a
+            });
+
+        if let Some(state) = catalog_state {
+            if run_i18n {
+                diagnostics.extend(state.finish());
+            }
+        }
+        if run_spec {
+            diagnostics.extend(checkers::spec::check(&self.root, &self.config));
+        }
+
+        Self::sort_diagnostics(&mut diagnostics);
 
         CheckReport {
             diagnostics,
-            files_scanned,
+            files_scanned: files_scanned.load(Ordering::Relaxed),
+            elapsed: start.elapsed(),
+        }
+    }
+
+    /// Runs all enabled per-file lint categories on an in-memory Swift source buffer.
+    ///
+    /// Useful for `--stdin` workflows, editors, and language-server integrations where
+    /// the file content is already available in memory. Project-wide categories (`i18n`
+    /// catalog validation and `spec` validation) are skipped, though `.xcstrings`
+    /// catalog keys are still loaded when `strings` or `a11y` checks run.
+    pub fn check_source(&self, path: &Path, content: String, opts: &CheckOptions) -> CheckReport {
+        let start = Instant::now();
+        let rel_path = rel_string(path, &self.root);
+        let file = SwiftFile::from_source(
+            path.to_path_buf(),
+            rel_path,
+            content,
+            &self.config.project.ignore_aliases,
+            &self.config.project.forbidden_ignores,
+        );
+
+        let run_strings = opts.includes(Category::Strings);
+        let run_a11y = opts.includes(Category::A11y);
+        let catalog_keys = if run_strings || run_a11y {
+            checkers::i18n::load_catalog_keys(&self.root, &self.config)
+        } else {
+            HashSet::new()
+        };
+
+        let mut diagnostics = Vec::new();
+        if opts.includes(Category::Design) {
+            if let Some(ctx) = checkers::design::DesignContext::new(&self.config) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if run_strings {
+            if let Some(ctx) = checkers::strings::StringsContext::new(&self.config, &catalog_keys) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if opts.includes(Category::Logs) {
+            if let Some(ctx) = checkers::logs::LogsContext::new(&self.config) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if opts.includes(Category::Swift) {
+            if let Some(ctx) = checkers::swift::SwiftContext::new(&self.config) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if opts.includes(Category::Numbers) {
+            if let Some(ctx) = checkers::numbers::NumbersContext::new(&self.config) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if opts.includes(Category::Tests) {
+            if let Some(ctx) = checkers::tests::TestsContext::new(&self.config) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+        if run_a11y {
+            if let Some(ctx) = checkers::a11y::A11yContext::new(&self.config, &catalog_keys) {
+                ctx.check_file(&file, &mut diagnostics);
+            }
+        }
+
+        Self::sort_diagnostics(&mut diagnostics);
+
+        CheckReport {
+            diagnostics,
+            files_scanned: 1,
             elapsed: start.elapsed(),
         }
     }
@@ -385,18 +531,15 @@ impl ValintEngine {
     /// Returns per-catalog [`FixStats`] summarizing removed comments, removed
     /// stale entries, and synchronized twin keys.
     pub fn fix(&self) -> Result<Vec<FixStats>, String> {
-        let loaded = self.load_files(&CheckOptions::default());
+        let discovered = self.discover_paths(&CheckOptions::default());
         let src_globs = compile_globs(&self.config.project.sources);
-        let src_files: Vec<&SwiftFile> = loaded
-            .values()
-            .filter(|f| {
-                files::file_matches_dir_or_glob(
-                    &f.rel_path,
-                    &self.config.project.sources,
-                    &src_globs,
-                )
+        let src_paths: Vec<PathBuf> = discovered
+            .into_iter()
+            .filter(|p| {
+                let rel = rel_string(p, &self.root);
+                file_matches_dir_or_glob(&rel, &self.config.project.sources, &src_globs)
             })
             .collect();
-        checkers::i18n::fix_catalogs(&self.root, &self.config, &src_files)
+        checkers::i18n::fix_catalogs_streaming(&self.root, &self.config, &src_paths)
     }
 }

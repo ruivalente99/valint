@@ -1,13 +1,15 @@
 use crate::config::Config;
 use crate::diagnostic::{Category, Diagnostic, Severity};
 use crate::lang::has_portuguese_accents;
-use crate::lexer::SwiftFile;
+use crate::lexer::{lex_swift, SwiftFile, TokenKind};
+use rayon::prelude::*;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 pub const SLOT: char = '\x00';
@@ -19,27 +21,36 @@ pub fn normalize_format(value: &str) -> String {
     });
 
     // Replace Swift interpolations \(...) handling nested parens first
-    let mut no_interp = String::with_capacity(value.len());
-    let chars: Vec<char> = value.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '(' {
-            let mut depth = 1usize;
-            let mut j = i + 2;
-            while j < chars.len() && depth > 0 {
-                if chars[j] == '(' {
-                    depth += 1;
-                } else if chars[j] == ')' {
-                    depth -= 1;
+    let no_interp: std::borrow::Cow<'_, str> = if value.contains("\\(") {
+        let mut s = String::with_capacity(value.len());
+        let chars: Vec<char> = value.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == '(' {
+                let mut depth = 1usize;
+                let mut j = i + 2;
+                while j < chars.len() && depth > 0 {
+                    if chars[j] == '(' {
+                        depth += 1;
+                    } else if chars[j] == ')' {
+                        depth -= 1;
+                    }
+                    j += 1;
                 }
-                j += 1;
+                s.push(SLOT);
+                i = j;
+                continue;
             }
-            no_interp.push(SLOT);
-            i = j;
-            continue;
+            s.push(chars[i]);
+            i += 1;
         }
-        no_interp.push(chars[i]);
-        i += 1;
+        std::borrow::Cow::Owned(s)
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    };
+
+    if !no_interp.contains('%') {
+        return no_interp.into_owned();
     }
 
     // Replace printf placeholders while preserving escaped %%
@@ -110,275 +121,362 @@ fn escape_swift_literal(s: &str) -> String {
         .replace('\n', "\\n")
 }
 
-pub fn check(
-    root: &Path,
-    config: &Config,
-    source_files: &[&SwiftFile],
-) -> (Vec<Diagnostic>, HashSet<String>) {
-    let mut diags = Vec::new();
+/// Loads only the normalized catalog keys from configured `.xcstrings` files (used by `strings` / `a11y`).
+pub fn load_catalog_keys(root: &Path, config: &Config) -> HashSet<String> {
     let mut catalog_keys = HashSet::new();
-
-    if !config.is_category_enabled(Category::I18n) || config.i18n.catalogs.is_empty() {
-        // Still load normalized keys if strings or a11y need them
-        if config.is_category_enabled(Category::Strings)
-            || config.is_category_enabled(Category::A11y)
-        {
-            for cat in &config.i18n.catalogs {
-                if let Ok(text) = fs::read_to_string(root.join(&cat.path)) {
-                    if let Ok(json) = serde_json::from_str::<Value>(&text) {
-                        if let Some(strings) = json.get("strings").and_then(Value::as_object) {
-                            for k in strings.keys() {
-                                catalog_keys.insert(normalize_format(k));
-                            }
-                        }
+    for cat in &config.i18n.catalogs {
+        if let Ok(text) = fs::read_to_string(root.join(&cat.path)) {
+            if let Ok(json) = serde_json::from_str::<Value>(&text) {
+                if let Some(strings) = json.get("strings").and_then(Value::as_object) {
+                    for k in strings.keys() {
+                        catalog_keys.insert(normalize_format(k));
                     }
                 }
             }
         }
-        return (diags, catalog_keys);
     }
+    catalog_keys
+}
 
-    let sev_missing_file = config.severity_for("i18n/catalog-missing", Category::I18n);
-    let sev_invalid = config.severity_for("i18n/catalog-invalid-json", Category::I18n);
-    let sev_missing_tr = config.severity_for("i18n/missing-translation", Category::I18n);
-    let sev_untranslated = config.severity_for("i18n/untranslated-state", Category::I18n);
-    let sev_bleed = config.severity_for("i18n/language-bleed", Category::I18n);
-    let sev_odd_pct = config.severity_for("i18n/odd-percent", Category::I18n);
-    let sev_stale = config.severity_for("i18n/stale-live-key", Category::I18n);
-    let sev_placeholder = config.severity_for("i18n/placeholder-mismatch", Category::I18n);
-    let sev_orphan = config.severity_for("i18n/orphan-key", Category::I18n);
+struct KeyRefCheck {
+    catalog_path: PathBuf,
+    key: String,
+    check_stale: bool,
+    check_orphan: bool,
+    found: AtomicBool,
+}
 
-    let need_blob = config
-        .i18n
-        .catalogs
-        .iter()
-        .any(|c| c.check_stale || c.check_orphans);
-    let blob = if need_blob {
-        let mut s = String::new();
-        for f in source_files {
-            s.push_str(&f.content);
-            s.push('\n');
-        }
-        s
-    } else {
-        String::new()
-    };
+/// Preloaded `.xcstrings` catalog state supporting lock-free parallel Swift reference tracking.
+pub struct CatalogState {
+    pub catalog_keys: HashSet<String>,
+    static_diags: Vec<Diagnostic>,
+    ref_checks: Vec<KeyRefCheck>,
+    lookup: HashMap<String, Vec<usize>>,
+    sev_stale: Severity,
+    sev_orphan: Severity,
+}
 
-    let allowlist: HashSet<&str> = config.i18n.allowlist.iter().map(String::as_str).collect();
-    let forbid_accents: HashSet<String> = config
-        .i18n
-        .forbid_accents_in
-        .iter()
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
+impl CatalogState {
+    /// Loads catalogs upfront, runs all catalog-only i18n checks (when `run_i18n` is true),
+    /// and prepares lock-free lookup structures for stale/orphan reference tracking.
+    pub fn load(root: &Path, config: &Config, run_i18n: bool) -> Self {
+        let sev_stale = config.severity_for("i18n/stale-live-key", Category::I18n);
+        let sev_orphan = config.severity_for("i18n/orphan-key", Category::I18n);
 
-    for cat in &config.i18n.catalogs {
-        let path = root.join(&cat.path);
-        if !path.is_file() {
-            if sev_missing_file != Severity::Off {
-                diags.push(Diagnostic::new(
-                    &path,
-                    1,
-                    1,
-                    "i18n/catalog-missing",
-                    Category::I18n,
-                    sev_missing_file,
-                    format!("catalog not found: {}", cat.path),
-                ));
-            }
-            continue;
+        if !run_i18n
+            || !config.is_category_enabled(Category::I18n)
+            || config.i18n.catalogs.is_empty()
+        {
+            let catalog_keys = if config.is_category_enabled(Category::Strings)
+                || config.is_category_enabled(Category::A11y)
+            {
+                load_catalog_keys(root, config)
+            } else {
+                HashSet::new()
+            };
+            return Self {
+                catalog_keys,
+                static_diags: Vec::new(),
+                ref_checks: Vec::new(),
+                lookup: HashMap::new(),
+                sev_stale,
+                sev_orphan,
+            };
         }
 
-        let text = match fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(e) => {
-                if sev_invalid != Severity::Off {
-                    diags.push(Diagnostic::new(
+        let sev_missing_file = config.severity_for("i18n/catalog-missing", Category::I18n);
+        let sev_invalid = config.severity_for("i18n/catalog-invalid-json", Category::I18n);
+        let sev_missing_tr = config.severity_for("i18n/missing-translation", Category::I18n);
+        let sev_untranslated = config.severity_for("i18n/untranslated-state", Category::I18n);
+        let sev_bleed = config.severity_for("i18n/language-bleed", Category::I18n);
+        let sev_odd_pct = config.severity_for("i18n/odd-percent", Category::I18n);
+        let sev_placeholder = config.severity_for("i18n/placeholder-mismatch", Category::I18n);
+
+        let allowlist: HashSet<&str> = config.i18n.allowlist.iter().map(String::as_str).collect();
+        let forbid_accents: HashSet<String> = config
+            .i18n
+            .forbid_accents_in
+            .iter()
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+
+        let mut catalog_keys = HashSet::new();
+        let mut static_diags = Vec::new();
+        let mut ref_checks = Vec::new();
+        let mut lookup: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for cat in &config.i18n.catalogs {
+            let path = root.join(&cat.path);
+            if !path.is_file() {
+                if sev_missing_file != Severity::Off {
+                    static_diags.push(Diagnostic::new(
                         &path,
                         1,
                         1,
-                        "i18n/catalog-invalid-json",
+                        "i18n/catalog-missing",
                         Category::I18n,
-                        sev_invalid,
-                        format!("could not read catalog: {}", e),
+                        sev_missing_file,
+                        format!("catalog not found: {}", cat.path),
                     ));
                 }
                 continue;
             }
-        };
 
-        let json: Value = match serde_json::from_str(&text) {
-            Ok(v) => v,
-            Err(e) => {
-                if sev_invalid != Severity::Off {
-                    diags.push(Diagnostic::new(
-                        &path,
-                        e.line(),
-                        e.column(),
-                        "i18n/catalog-invalid-json",
-                        Category::I18n,
-                        sev_invalid,
-                        e.to_string(),
-                    ));
-                }
-                continue;
-            }
-        };
-
-        let Some(strings) = json.get("strings").and_then(Value::as_object) else {
-            continue;
-        };
-
-        for (k, v) in strings {
-            catalog_keys.insert(normalize_format(k));
-            if k.trim().is_empty() {
-                continue;
-            }
-
-            // Missing translations for required languages
-            if sev_missing_tr != Severity::Off {
-                for lang in &config.i18n.languages {
-                    if !has_localization(v, lang) {
-                        diags.push(Diagnostic::new(
+            let text = match fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) => {
+                    if sev_invalid != Severity::Off {
+                        static_diags.push(Diagnostic::new(
                             &path,
                             1,
                             1,
-                            "i18n/missing-translation",
+                            "i18n/catalog-invalid-json",
                             Category::I18n,
-                            sev_missing_tr,
-                            format!("missing `{}` translation for \"{}\"", lang, k),
+                            sev_invalid,
+                            format!("could not read catalog: {}", e),
                         ));
                     }
+                    continue;
                 }
-            }
+            };
 
-            let key_placeholders =
-                if config.i18n.check_placeholder_parity && format_spec_re().is_match(k) {
+            let json: Value = match serde_json::from_str(&text) {
+                Ok(v) => v,
+                Err(e) => {
+                    if sev_invalid != Severity::Off {
+                        static_diags.push(Diagnostic::new(
+                            &path,
+                            e.line(),
+                            e.column(),
+                            "i18n/catalog-invalid-json",
+                            Category::I18n,
+                            sev_invalid,
+                            e.to_string(),
+                        ));
+                    }
+                    continue;
+                }
+            };
+
+            let Some(strings) = json.get("strings").and_then(Value::as_object) else {
+                continue;
+            };
+
+            for (k, v) in strings {
+                catalog_keys.insert(normalize_format(k));
+                if k.trim().is_empty() {
+                    continue;
+                }
+
+                // Missing translations for required languages
+                if sev_missing_tr != Severity::Off {
+                    for lang in &config.i18n.languages {
+                        if !has_localization(v, lang) {
+                            static_diags.push(Diagnostic::new(
+                                &path,
+                                1,
+                                1,
+                                "i18n/missing-translation",
+                                Category::I18n,
+                                sev_missing_tr,
+                                format!("missing `{}` translation for \"{}\"", lang, k),
+                            ));
+                        }
+                    }
+                }
+
+                let is_format_key = format_spec_re().is_match(k);
+                let key_placeholders = if config.i18n.check_placeholder_parity && is_format_key {
                     Some(placeholder_list(k))
                 } else {
                     None
                 };
 
-            if let Some(locs) = v.get("localizations").and_then(Value::as_object) {
-                for (lang, loc) in locs {
-                    if let Some(su) = loc.get("stringUnit").and_then(Value::as_object) {
-                        if sev_untranslated != Severity::Off
-                            && su.get("state").and_then(Value::as_str) == Some("new")
-                        {
-                            diags.push(Diagnostic::new(
-                                &path,
-                                1,
-                                1,
-                                "i18n/untranslated-state",
-                                Category::I18n,
-                                sev_untranslated,
-                                format!("key \"{}\" ({}) still has state=\"new\"", k, lang),
-                            ));
-                        }
-
-                        if let Some(val) = su.get("value").and_then(Value::as_str) {
-                            if sev_bleed != Severity::Off
-                                && !val.is_empty()
-                                && forbid_accents.contains(&lang.to_ascii_lowercase())
-                                && !allowlist.contains(val)
-                                && has_portuguese_accents(val)
+                if let Some(locs) = v.get("localizations").and_then(Value::as_object) {
+                    for (lang, loc) in locs {
+                        if let Some(su) = loc.get("stringUnit").and_then(Value::as_object) {
+                            if sev_untranslated != Severity::Off
+                                && su.get("state").and_then(Value::as_str) == Some("new")
                             {
-                                diags.push(Diagnostic::new(
+                                static_diags.push(Diagnostic::new(
                                     &path,
                                     1,
                                     1,
-                                    "i18n/language-bleed",
+                                    "i18n/untranslated-state",
                                     Category::I18n,
-                                    sev_bleed,
-                                    format!(
-                                        "{} value for \"{}\" contains non-English accents: \"{}\"",
-                                        lang, k, val
-                                    ),
+                                    sev_untranslated,
+                                    format!("key \"{}\" ({}) still has state=\"new\"", k, lang),
                                 ));
                             }
 
-                            if sev_placeholder != Severity::Off {
-                                if let Some(ref kp) = key_placeholders {
-                                    let vp = placeholder_list(val);
-                                    if &vp != kp {
-                                        diags.push(Diagnostic::new(
-                                            &path,
-                                            1,
-                                            1,
-                                            "i18n/placeholder-mismatch",
-                                            Category::I18n,
-                                            sev_placeholder,
-                                            format!(
-                                                "placeholder mismatch for \"{}\" ({}): key {:?} vs value {:?}",
-                                                k, lang, kp, vp
-                                            ),
-                                        ));
+                            if let Some(val) = su.get("value").and_then(Value::as_str) {
+                                if sev_bleed != Severity::Off
+                                    && !val.is_empty()
+                                    && forbid_accents.contains(&lang.to_ascii_lowercase())
+                                    && !allowlist.contains(val)
+                                    && has_portuguese_accents(val)
+                                {
+                                    static_diags.push(Diagnostic::new(
+                                        &path,
+                                        1,
+                                        1,
+                                        "i18n/language-bleed",
+                                        Category::I18n,
+                                        sev_bleed,
+                                        format!(
+                                            "{} value for \"{}\" contains non-English accents: \"{}\"",
+                                            lang, k, val
+                                        ),
+                                    ));
+                                }
+
+                                if sev_placeholder != Severity::Off {
+                                    if let Some(ref kp) = key_placeholders {
+                                        let vp = placeholder_list(val);
+                                        if &vp != kp {
+                                            static_diags.push(Diagnostic::new(
+                                                &path,
+                                                1,
+                                                1,
+                                                "i18n/placeholder-mismatch",
+                                                Category::I18n,
+                                                sev_placeholder,
+                                                format!(
+                                                    "placeholder mismatch for \"{}\" ({}): key {:?} vs value {:?}",
+                                                    k, lang, kp, vp
+                                                ),
+                                            ));
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if cat.check_stale && format_spec_re().is_match(k) && sev_odd_pct != Severity::Off {
-                let without_specs = format_spec_re().replace_all(k, "");
-                let pct_count = without_specs.matches('%').count();
-                if pct_count % 2 == 1 {
-                    diags.push(Diagnostic::new(
-                        &path,
-                        1,
-                        1,
-                        "i18n/odd-percent",
-                        Category::I18n,
-                        sev_odd_pct,
-                        format!("unresolvable format key (odd literal %): \"{}\"", k),
-                    ));
-                }
-            }
-
-            if (cat.check_stale || cat.check_orphans) && !format_spec_re().is_match(k) {
-                let q1 = format!("\"{}\"", k);
-                let q2 = format!("\"{}\"", escape_swift_literal(k));
-                let quoted = blob.contains(&q1) || blob.contains(&q2);
-
-                if cat.check_stale
-                    && sev_stale != Severity::Off
-                    && v.get("extractionState").and_then(Value::as_str) == Some("stale")
-                    && quoted
-                {
-                    diags.push(
-                        Diagnostic::new(
+                if cat.check_stale && is_format_key && sev_odd_pct != Severity::Off {
+                    let without_specs = format_spec_re().replace_all(k, "");
+                    let pct_count = without_specs.matches('%').count();
+                    if pct_count % 2 == 1 {
+                        static_diags.push(Diagnostic::new(
                             &path,
                             1,
                             1,
-                            "i18n/stale-live-key",
+                            "i18n/odd-percent",
                             Category::I18n,
-                            sev_stale,
-                            format!("stale marker on live key \"{}\"", k),
-                        )
-                        .with_hint("Run `valint fix` to strip stale markers"),
-                    );
+                            sev_odd_pct,
+                            format!("unresolvable format key (odd literal %): \"{}\"", k),
+                        ));
+                    }
                 }
 
-                if cat.check_orphans && sev_orphan != Severity::Off && !quoted {
-                    diags.push(Diagnostic::new(
-                        &path,
-                        1,
-                        1,
-                        "i18n/orphan-key",
-                        Category::I18n,
-                        sev_orphan,
-                        format!(
-                            "catalog key \"{}\" is not referenced directly in source files",
-                            k
-                        ),
-                    ));
+                if (cat.check_stale || cat.check_orphans) && !is_format_key {
+                    let check_stale = cat.check_stale
+                        && sev_stale != Severity::Off
+                        && v.get("extractionState").and_then(Value::as_str) == Some("stale");
+                    let check_orphan = cat.check_orphans && sev_orphan != Severity::Off;
+                    if check_stale || check_orphan {
+                        let idx = ref_checks.len();
+                        let escaped = escape_swift_literal(k);
+                        lookup.entry(k.clone()).or_default().push(idx);
+                        if escaped != *k {
+                            lookup.entry(escaped).or_default().push(idx);
+                        }
+                        ref_checks.push(KeyRefCheck {
+                            catalog_path: path.clone(),
+                            key: k.clone(),
+                            check_stale,
+                            check_orphan,
+                            found: AtomicBool::new(false),
+                        });
+                    }
+                }
+            }
+        }
+
+        Self {
+            catalog_keys,
+            static_diags,
+            ref_checks,
+            lookup,
+            sev_stale,
+            sev_orphan,
+        }
+    }
+
+    pub fn needs_source_scan(&self) -> bool {
+        !self.ref_checks.is_empty()
+    }
+
+    /// Lock-free recording of catalog key references found in a single Swift file.
+    pub fn record_file_references(&self, file: &SwiftFile) {
+        if self.ref_checks.is_empty() {
+            return;
+        }
+        for tok in &file.tokens {
+            if tok.kind == TokenKind::StringSegment {
+                let text = file.token_text(tok);
+                if let Some(indices) = self.lookup.get(text) {
+                    for &idx in indices {
+                        if !self.ref_checks[idx].found.load(Ordering::Relaxed) {
+                            self.ref_checks[idx].found.store(true, Ordering::Relaxed);
+                        }
+                    }
                 }
             }
         }
     }
 
+    /// Consumes the state after parallel scanning and returns all `i18n` diagnostics.
+    pub fn finish(mut self) -> Vec<Diagnostic> {
+        for item in self.ref_checks {
+            let quoted = item.found.load(Ordering::Relaxed);
+            if item.check_stale && quoted {
+                self.static_diags.push(
+                    Diagnostic::new(
+                        &item.catalog_path,
+                        1,
+                        1,
+                        "i18n/stale-live-key",
+                        Category::I18n,
+                        self.sev_stale,
+                        format!("stale marker on live key \"{}\"", item.key),
+                    )
+                    .with_hint("Run `valint fix` to strip stale markers"),
+                );
+            }
+            if item.check_orphan && !quoted {
+                self.static_diags.push(Diagnostic::new(
+                    &item.catalog_path,
+                    1,
+                    1,
+                    "i18n/orphan-key",
+                    Category::I18n,
+                    self.sev_orphan,
+                    format!(
+                        "catalog key \"{}\" is not referenced directly in source files",
+                        item.key
+                    ),
+                ));
+            }
+        }
+        self.static_diags
+    }
+}
+
+pub fn check(
+    root: &Path,
+    config: &Config,
+    source_files: &[&SwiftFile],
+) -> (Vec<Diagnostic>, HashSet<String>) {
+    let state = CatalogState::load(root, config, true);
+    if state.needs_source_scan() {
+        for file in source_files {
+            state.record_file_references(file);
+        }
+    }
+    let catalog_keys = state.catalog_keys.clone();
+    let diags = state.finish();
     (diags, catalog_keys)
 }
 
@@ -533,18 +631,161 @@ fn sort_json_value(val: Value) -> Value {
     }
 }
 
+fn apply_catalog_fix(
+    config: &Config,
+    path: &Path,
+    cat_rel: &str,
+    mut data: Value,
+    live_keys: &HashSet<String>,
+) -> Result<FixStats, String> {
+    let mut stats = FixStats {
+        path: cat_rel.to_string(),
+        ..Default::default()
+    };
+
+    if let Some(strings) = data.get_mut("strings").and_then(Value::as_object_mut) {
+        // Snapshot %lld twins to avoid borrow conflicts
+        let keys: Vec<String> = strings.keys().cloned().collect();
+        let mut twin_updates: Vec<(String, String, Value)> = Vec::new();
+
+        for k in &keys {
+            if !k.contains("%@") {
+                continue;
+            }
+            let lld_key = k.replace("%@", "%lld");
+            let Some(twin_locs) = strings
+                .get(&lld_key)
+                .and_then(|v| v.get("localizations"))
+                .and_then(Value::as_object)
+            else {
+                continue;
+            };
+            let entry_locs = strings
+                .get(k)
+                .and_then(|v| v.get("localizations"))
+                .and_then(Value::as_object);
+
+            for lang in &config.i18n.languages {
+                let already_translated = entry_locs
+                    .and_then(|m| m.get(lang))
+                    .and_then(|l| l.get("stringUnit"))
+                    .and_then(Value::as_object)
+                    .is_some_and(|su| {
+                        su.get("value")
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| !v.is_empty())
+                            && su.get("state").and_then(Value::as_str) == Some("translated")
+                    });
+                if already_translated {
+                    continue;
+                }
+                if let Some(twin_loc) = twin_locs.get(lang) {
+                    if let Some(converted) = extract_other_or_unit(twin_loc) {
+                        let new_loc = serde_json::json!({
+                            "stringUnit": {
+                                "state": "translated",
+                                "value": converted
+                            }
+                        });
+                        twin_updates.push((k.clone(), lang.clone(), new_loc));
+                    }
+                }
+            }
+        }
+
+        for (k, lang, new_loc) in twin_updates {
+            if let Some(entry) = strings.get_mut(&k).and_then(Value::as_object_mut) {
+                let locs = entry
+                    .entry("localizations")
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let Some(locs_map) = locs.as_object_mut() {
+                    locs_map.insert(lang, new_loc);
+                    stats.synced_twins += 1;
+                }
+            }
+        }
+
+        for (k, v) in strings.iter_mut() {
+            if let Some(obj) = v.as_object_mut() {
+                if obj.remove("comment").is_some() {
+                    stats.removed_comments += 1;
+                }
+                obj.remove("isCommentAutoGenerated");
+                if obj.get("extractionState").and_then(Value::as_str) == Some("stale")
+                    && (k.contains('%') || live_keys.contains(k.as_str()))
+                {
+                    obj.remove("extractionState");
+                    stats.removed_stale += 1;
+                }
+            }
+        }
+    }
+
+    // Preserve top-level Xcode order (sourceLanguage, strings, version) while sorting strings keys
+    let mut out_map = Map::new();
+    if let Some(obj) = data.as_object() {
+        for (k, v) in obj {
+            if k == "strings" {
+                out_map.insert(k.clone(), sort_json_value(v.clone()));
+            } else {
+                out_map.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    let sorted_data = Value::Object(out_map);
+
+    let mut buf = Vec::new();
+    {
+        let mut ser = serde_json::Serializer::with_formatter(&mut buf, XcodeJsonFormatter::new());
+        sorted_data
+            .serialize(&mut ser)
+            .map_err(|e| format!("failed to serialize {}: {}", cat_rel, e))?;
+    }
+    buf.push(b'\n');
+
+    // Validate round-trip before overwriting
+    serde_json::from_slice::<Value>(&buf)
+        .map_err(|e| format!("refusing to write invalid JSON for {}: {}", cat_rel, e))?;
+
+    fs::write(path, buf).map_err(|e| format!("failed to write {}: {}", cat_rel, e))?;
+    Ok(stats)
+}
+
+fn collect_stale_candidates(
+    catalogs: &[(PathBuf, String, Value)],
+) -> (Vec<String>, HashMap<String, Vec<usize>>) {
+    let mut keys = Vec::new();
+    let mut lookup: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut seen = HashSet::new();
+
+    for (_, _, data) in catalogs {
+        if let Some(strings) = data.get("strings").and_then(Value::as_object) {
+            for (k, v) in strings {
+                if !k.contains('%')
+                    && v.get("extractionState").and_then(Value::as_str) == Some("stale")
+                    && seen.insert(k.clone())
+                {
+                    let idx = keys.len();
+                    let escaped = escape_swift_literal(k);
+                    lookup.entry(k.clone()).or_default().push(idx);
+                    if escaped != *k {
+                        lookup.entry(escaped).or_default().push(idx);
+                    }
+                    keys.push(k.clone());
+                }
+            }
+        }
+    }
+
+    (keys, lookup)
+}
+
 pub fn fix_catalogs(
     root: &Path,
     config: &Config,
     source_files: &[&SwiftFile],
 ) -> Result<Vec<FixStats>, String> {
-    let mut blob = String::new();
-    for f in source_files {
-        blob.push_str(&f.content);
-        blob.push('\n');
-    }
-
-    let mut all_stats = Vec::new();
+    let mut loaded_catalogs = Vec::new();
     for cat in &config.i18n.catalogs {
         let path = root.join(&cat.path);
         if !path.is_file() {
@@ -552,124 +793,107 @@ pub fn fix_catalogs(
         }
         let text =
             fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {}", cat.path, e))?;
-        let mut data: Value = serde_json::from_str(&text)
+        let data: Value = serde_json::from_str(&text)
             .map_err(|e| format!("invalid JSON in {}: {}", cat.path, e))?;
-
-        let mut stats = FixStats {
-            path: cat.path.clone(),
-            ..Default::default()
-        };
-
-        if let Some(strings) = data.get_mut("strings").and_then(Value::as_object_mut) {
-            // Snapshot %lld twins to avoid borrow conflicts
-            let keys: Vec<String> = strings.keys().cloned().collect();
-            let mut twin_updates: Vec<(String, String, Value)> = Vec::new();
-
-            for k in &keys {
-                if !k.contains("%@") {
-                    continue;
-                }
-                let lld_key = k.replace("%@", "%lld");
-                let Some(twin_locs) = strings
-                    .get(&lld_key)
-                    .and_then(|v| v.get("localizations"))
-                    .and_then(Value::as_object)
-                else {
-                    continue;
-                };
-                let entry_locs = strings
-                    .get(k)
-                    .and_then(|v| v.get("localizations"))
-                    .and_then(Value::as_object);
-
-                for lang in &config.i18n.languages {
-                    let already_translated = entry_locs
-                        .and_then(|m| m.get(lang))
-                        .and_then(|l| l.get("stringUnit"))
-                        .and_then(Value::as_object)
-                        .is_some_and(|su| {
-                            su.get("value")
-                                .and_then(Value::as_str)
-                                .is_some_and(|v| !v.is_empty())
-                                && su.get("state").and_then(Value::as_str) == Some("translated")
-                        });
-                    if already_translated {
-                        continue;
-                    }
-                    if let Some(twin_loc) = twin_locs.get(lang) {
-                        if let Some(converted) = extract_other_or_unit(twin_loc) {
-                            let new_loc = serde_json::json!({
-                                "stringUnit": {
-                                    "state": "translated",
-                                    "value": converted
-                                }
-                            });
-                            twin_updates.push((k.clone(), lang.clone(), new_loc));
-                        }
-                    }
-                }
-            }
-
-            for (k, lang, new_loc) in twin_updates {
-                if let Some(entry) = strings.get_mut(&k).and_then(Value::as_object_mut) {
-                    let locs = entry
-                        .entry("localizations")
-                        .or_insert_with(|| Value::Object(Map::new()));
-                    if let Some(locs_map) = locs.as_object_mut() {
-                        locs_map.insert(lang, new_loc);
-                        stats.synced_twins += 1;
-                    }
-                }
-            }
-
-            for (k, v) in strings.iter_mut() {
-                if let Some(obj) = v.as_object_mut() {
-                    if obj.remove("comment").is_some() {
-                        stats.removed_comments += 1;
-                    }
-                    obj.remove("isCommentAutoGenerated");
-                    if obj.get("extractionState").and_then(Value::as_str) == Some("stale") {
-                        let q1 = format!("\"{}\"", k);
-                        let q2 = format!("\"{}\"", escape_swift_literal(k));
-                        if k.contains('%') || blob.contains(&q1) || blob.contains(&q2) {
-                            obj.remove("extractionState");
-                            stats.removed_stale += 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Preserve top-level Xcode order (sourceLanguage, strings, version) while sorting strings keys
-        let mut out_map = Map::new();
-        if let Some(obj) = data.as_object() {
-            for (k, v) in obj {
-                if k == "strings" {
-                    out_map.insert(k.clone(), sort_json_value(v.clone()));
-                } else {
-                    out_map.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        let sorted_data = Value::Object(out_map);
-
-        let mut buf = Vec::new();
-        {
-            let mut ser =
-                serde_json::Serializer::with_formatter(&mut buf, XcodeJsonFormatter::new());
-            sorted_data
-                .serialize(&mut ser)
-                .map_err(|e| format!("failed to serialize {}: {}", cat.path, e))?;
-        }
-        buf.push(b'\n');
-
-        // Validate round-trip before overwriting
-        serde_json::from_slice::<Value>(&buf)
-            .map_err(|e| format!("refusing to write invalid JSON for {}: {}", cat.path, e))?;
-
-        fs::write(&path, buf).map_err(|e| format!("failed to write {}: {}", cat.path, e))?;
-        all_stats.push(stats);
+        loaded_catalogs.push((path, cat.path.clone(), data));
     }
 
+    let (candidate_keys, lookup) = collect_stale_candidates(&loaded_catalogs);
+    let mut live_keys = HashSet::new();
+
+    if !candidate_keys.is_empty() {
+        let found: Vec<bool> = {
+            let flags: Vec<AtomicBool> = (0..candidate_keys.len())
+                .map(|_| AtomicBool::new(false))
+                .collect();
+            for file in source_files {
+                for tok in &file.tokens {
+                    if tok.kind == TokenKind::StringSegment {
+                        if let Some(indices) = lookup.get(file.token_text(tok)) {
+                            for &idx in indices {
+                                flags[idx].store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+            flags
+                .into_iter()
+                .map(|f| f.load(Ordering::Relaxed))
+                .collect()
+        };
+        for (k, is_live) in candidate_keys.into_iter().zip(found) {
+            if is_live {
+                live_keys.insert(k);
+            }
+        }
+    }
+
+    let mut all_stats = Vec::new();
+    for (path, cat_rel, data) in loaded_catalogs {
+        all_stats.push(apply_catalog_fix(
+            config, &path, &cat_rel, data, &live_keys,
+        )?);
+    }
+    Ok(all_stats)
+}
+
+/// Streaming variant of [`fix_catalogs`] that scans Swift source files in parallel without
+/// retaining all `SwiftFile`s in memory.
+pub fn fix_catalogs_streaming(
+    root: &Path,
+    config: &Config,
+    source_paths: &[PathBuf],
+) -> Result<Vec<FixStats>, String> {
+    let mut loaded_catalogs = Vec::new();
+    for cat in &config.i18n.catalogs {
+        let path = root.join(&cat.path);
+        if !path.is_file() {
+            continue;
+        }
+        let text =
+            fs::read_to_string(&path).map_err(|e| format!("failed to read {}: {}", cat.path, e))?;
+        let data: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("invalid JSON in {}: {}", cat.path, e))?;
+        loaded_catalogs.push((path, cat.path.clone(), data));
+    }
+
+    let (candidate_keys, lookup) = collect_stale_candidates(&loaded_catalogs);
+    let mut live_keys = HashSet::new();
+
+    if !candidate_keys.is_empty() {
+        let flags: Vec<AtomicBool> = (0..candidate_keys.len())
+            .map(|_| AtomicBool::new(false))
+            .collect();
+        source_paths.par_iter().for_each(|path| {
+            let Ok(content) = fs::read_to_string(path) else {
+                return;
+            };
+            let tokens = lex_swift(&content);
+            for tok in &tokens {
+                if tok.kind == TokenKind::StringSegment {
+                    if let Some(indices) = lookup.get(tok.text(&content)) {
+                        for &idx in indices {
+                            if !flags[idx].load(Ordering::Relaxed) {
+                                flags[idx].store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        for (k, flag) in candidate_keys.into_iter().zip(flags) {
+            if flag.load(Ordering::Relaxed) {
+                live_keys.insert(k);
+            }
+        }
+    }
+
+    let mut all_stats = Vec::new();
+    for (path, cat_rel, data) in loaded_catalogs {
+        all_stats.push(apply_catalog_fix(
+            config, &path, &cat_rel, data, &live_keys,
+        )?);
+    }
     Ok(all_stats)
 }

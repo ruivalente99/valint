@@ -16,14 +16,20 @@ pub enum TokenKind {
     Newline,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
     pub kind: TokenKind,
-    pub text: String,
     pub line: usize, // 1-indexed
     pub col: usize,  // 1-indexed
     pub start: usize,
     pub end: usize,
+}
+
+impl Token {
+    #[inline]
+    pub fn text<'a>(&self, src: &'a str) -> &'a str {
+        &src[self.start..self.end]
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -42,9 +48,16 @@ pub struct Suppressions {
 }
 
 impl Suppressions {
+    #[inline]
     pub fn is_suppressed(&self, line: usize, rule_id: &str, category: Category) -> bool {
+        if self.file_disabled.is_empty()
+            && self.line_disabled.is_empty()
+            && self.alias_lines.is_empty()
+        {
+            return false;
+        }
         let cat = category.as_str();
-        if self.matches_set(&self.file_disabled, rule_id, cat) {
+        if !self.file_disabled.is_empty() && self.matches_set(&self.file_disabled, rule_id, cat) {
             return true;
         }
         if let Some(set) = self.line_disabled.get(&line) {
@@ -53,9 +66,8 @@ impl Suppressions {
             }
         }
         if let Some(aliases) = self.alias_lines.get(&line) {
-            for alias in aliases {
-                let lower = alias.to_ascii_lowercase();
-                if lower.starts_with(cat) {
+            for alias_lower in aliases {
+                if alias_lower.starts_with(cat) {
                     return true;
                 }
             }
@@ -68,7 +80,7 @@ impl Suppressions {
     }
 
     fn parse_targets(raw: &str) -> Vec<String> {
-        let body = raw.split("—").next().unwrap_or(raw);
+        let body = raw.split('—').next().unwrap_or(raw);
         let body = body.split("--").next().unwrap_or(body);
         body.split(|c: char| c == ',' || c.is_whitespace())
             .map(|s| s.trim().trim_end_matches(':').to_ascii_lowercase())
@@ -77,6 +89,7 @@ impl Suppressions {
     }
 
     pub fn from_tokens(
+        src: &str,
         tokens: &[Token],
         ignore_aliases: &[String],
         forbidden_ignores: &[String],
@@ -87,13 +100,15 @@ impl Suppressions {
             if !matches!(tok.kind, TokenKind::LineComment | TokenKind::BlockComment) {
                 continue;
             }
-            let text = tok.text.as_str();
+            let text = tok.text(src);
+            let line = tok.line;
+            let col = tok.col;
 
             for marker in forbidden_ignores {
                 if text.contains(marker) {
                     sup.forbidden_markers.push(ForbiddenMarker {
-                        line: tok.line,
-                        col: tok.col,
+                        line,
+                        col,
                         marker: marker.clone(),
                     });
                 }
@@ -102,7 +117,7 @@ impl Suppressions {
             if let Some(idx) = text.find("valint-disable-next-line") {
                 let after = text[idx + "valint-disable-next-line".len()..].trim_start_matches(':');
                 let targets = Self::parse_targets(after);
-                let entry = sup.line_disabled.entry(tok.line + 1).or_default();
+                let entry = sup.line_disabled.entry(line + 1).or_default();
                 if targets.is_empty() {
                     entry.insert("all".to_string());
                 } else {
@@ -111,7 +126,7 @@ impl Suppressions {
             } else if let Some(idx) = text.find("valint-ignore") {
                 let after = text[idx + "valint-ignore".len()..].trim_start_matches(':');
                 let targets = Self::parse_targets(after);
-                let entry = sup.line_disabled.entry(tok.line).or_default();
+                let entry = sup.line_disabled.entry(line).or_default();
                 if targets.is_empty() {
                     entry.insert("all".to_string());
                 } else {
@@ -130,9 +145,9 @@ impl Suppressions {
             for alias in ignore_aliases {
                 if text.contains(alias) {
                     sup.alias_lines
-                        .entry(tok.line)
+                        .entry(line)
                         .or_default()
-                        .push(alias.clone());
+                        .push(alias.to_ascii_lowercase());
                 }
             }
         }
@@ -147,10 +162,20 @@ pub struct SwiftFile {
     pub rel_path: String,
     pub file_name: String,
     pub content: String,
-    pub lines: Vec<String>,
-    pub code_lines: Vec<String>,
+    pub code: String,
+    pub line_starts: Vec<usize>,
     pub tokens: Vec<Token>,
+    pub sig_tokens: Vec<usize>,
     pub suppressions: Suppressions,
+}
+
+#[inline]
+pub(crate) fn slice_line_at<'a>(buf: &'a str, line_starts: &[usize], idx: usize) -> &'a str {
+    let start = line_starts[idx];
+    let end = line_starts.get(idx + 1).copied().unwrap_or(buf.len());
+    let s = &buf[start..end];
+    let s = s.strip_suffix('\n').unwrap_or(s);
+    s.strip_suffix('\r').unwrap_or(s)
 }
 
 impl SwiftFile {
@@ -166,17 +191,30 @@ impl SwiftFile {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
         let tokens = lex_swift(&content);
-        let lines: Vec<String> = content.lines().map(String::from).collect();
-        let code_lines = build_code_lines(&content, &tokens, lines.len());
-        let suppressions = Suppressions::from_tokens(&tokens, ignore_aliases, forbidden_ignores);
+        let line_starts = build_line_starts(&content);
+        let code = build_code(&content, &tokens);
+        let sig_tokens: Vec<usize> = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                !matches!(
+                    t.kind,
+                    TokenKind::LineComment | TokenKind::BlockComment | TokenKind::Newline
+                )
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let suppressions =
+            Suppressions::from_tokens(&content, &tokens, ignore_aliases, forbidden_ignores);
         Self {
             path,
             rel_path,
             file_name,
             content,
-            lines,
-            code_lines,
+            code,
+            line_starts,
             tokens,
+            sig_tokens,
             suppressions,
         }
     }
@@ -202,32 +240,78 @@ impl SwiftFile {
         ))
     }
 
+    #[inline]
     pub fn line_count(&self) -> usize {
-        self.lines.len()
+        self.line_starts.len()
+    }
+
+    #[inline]
+    pub fn line(&self, idx: usize) -> &str {
+        if idx < self.line_starts.len() {
+            slice_line_at(&self.content, &self.line_starts, idx)
+        } else {
+            ""
+        }
+    }
+
+    #[inline]
+    pub fn code_line(&self, idx: usize) -> &str {
+        if idx < self.line_starts.len() {
+            slice_line_at(&self.code, &self.line_starts, idx)
+        } else {
+            ""
+        }
+    }
+
+    pub fn lines_iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.line_starts.len()).map(|i| slice_line_at(&self.content, &self.line_starts, i))
+    }
+
+    pub fn code_lines_iter(&self) -> impl Iterator<Item = &str> {
+        (0..self.line_starts.len()).map(|i| slice_line_at(&self.code, &self.line_starts, i))
+    }
+
+    #[inline]
+    pub fn token_text(&self, tok: &Token) -> &str {
+        tok.text(&self.content)
     }
 }
 
-fn build_code_lines(src: &str, tokens: &[Token], line_count: usize) -> Vec<String> {
+fn build_line_starts(src: &str) -> Vec<usize> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let bytes = src.as_bytes();
+    let mut starts = Vec::with_capacity(bytes.len() / 32 + 1);
+    starts.push(0);
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' && i + 1 < bytes.len() {
+            starts.push(i + 1);
+        }
+    }
+    starts
+}
+
+fn build_code(src: &str, tokens: &[Token]) -> String {
     let mut masked = src.as_bytes().to_vec();
     for tok in tokens {
         if matches!(tok.kind, TokenKind::LineComment | TokenKind::BlockComment) {
             for b in &mut masked[tok.start..tok.end] {
-                if *b != b'\n' {
+                if *b != b'\n' && *b != b'\r' {
                     *b = b' ';
                 }
             }
         }
     }
-    let s = String::from_utf8_lossy(&masked);
-    let mut out: Vec<String> = s.lines().map(String::from).collect();
-    out.resize(line_count, String::new());
-    out
+    String::from_utf8(masked).expect("ASCII space masking preserves valid UTF-8")
 }
 
+#[inline]
 fn is_ident_start(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || b == b'$'
 }
 
+#[inline]
 fn is_ident_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
@@ -323,7 +407,7 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
         let start = *i;
         let start_line = *line;
         let start_col = *col;
-        let close_quotes = if multiline { "\"\"\"" } else { "\"" };
+        let close_quotes: &[u8] = if multiline { b"\"\"\"" } else { b"\"" };
 
         while *i < n {
             let b = bytes[*i];
@@ -336,7 +420,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     if *i > start || start_col > 0 {
                         tokens.push(Token {
                             kind: TokenKind::StringSegment,
-                            text: src[start..*i].to_string(),
                             line: start_line,
                             col: start_col,
                             start,
@@ -351,7 +434,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     *col += len;
                     tokens.push(Token {
                         kind: TokenKind::StringInterpStart,
-                        text: src[interp_start..*i].to_string(),
                         line: interp_line,
                         col: interp_col,
                         start: interp_start,
@@ -365,14 +447,23 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     return;
                 }
                 if h == hashes && *i + 1 + h < n {
-                    let next = bytes[*i + 1 + h];
-                    let step = 2 + h;
-                    *i += step;
+                    let next_pos = *i + 1 + h;
+                    let next = bytes[next_pos];
                     if next == b'\n' {
+                        *i = next_pos + 1;
                         *line += 1;
                         *col = 1;
+                    } else if next < 0x80 {
+                        *i = next_pos + 1;
+                        *col += 2 + h;
                     } else {
-                        *col += step;
+                        let ch_len = src[next_pos..]
+                            .chars()
+                            .next()
+                            .map(|c| c.len_utf8())
+                            .unwrap_or(1);
+                        *i = next_pos + ch_len;
+                        *col += 2 + h;
                     }
                     continue;
                 }
@@ -381,7 +472,7 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                 continue;
             }
 
-            if bytes[*i..].starts_with(close_quotes.as_bytes()) {
+            if b == b'"' && bytes[*i..].starts_with(close_quotes) {
                 let after = *i + close_quotes.len();
                 let mut ok = true;
                 for off in 0..hashes {
@@ -393,7 +484,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                 if ok {
                     tokens.push(Token {
                         kind: TokenKind::StringSegment,
-                        text: src[start..*i].to_string(),
                         line: start_line,
                         col: start_col,
                         start,
@@ -410,6 +500,9 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                 *i += 1;
                 *line += 1;
                 *col = 1;
+            } else if b < 0x80 {
+                *i += 1;
+                *col += 1;
             } else {
                 let ch_len = src[*i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                 *i += ch_len;
@@ -419,7 +512,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
 
         tokens.push(Token {
             kind: TokenKind::StringSegment,
-            text: src[start..*i].to_string(),
             line: start_line,
             col: start_col,
             start,
@@ -435,7 +527,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                 frame.paren_depth += 1;
                 tokens.push(Token {
                     kind: TokenKind::Punct,
-                    text: "(".to_string(),
                     line,
                     col,
                     start: i,
@@ -450,7 +541,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     let frame = interp_stack.pop().unwrap();
                     tokens.push(Token {
                         kind: TokenKind::StringInterpEnd,
-                        text: ")".to_string(),
                         line,
                         col,
                         start: i,
@@ -472,7 +562,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                 frame.paren_depth -= 1;
                 tokens.push(Token {
                     kind: TokenKind::Punct,
-                    text: ")".to_string(),
                     line,
                     col,
                     start: i,
@@ -487,7 +576,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
         if b == b'\n' {
             tokens.push(Token {
                 kind: TokenKind::Newline,
-                text: "\n".to_string(),
                 line,
                 col,
                 start: i,
@@ -556,13 +644,16 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             i += 2;
             col += 2;
             while i < n && bytes[i] != b'\n' {
-                let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-                i += ch_len;
+                if bytes[i] < 0x80 {
+                    i += 1;
+                } else {
+                    let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                    i += ch_len;
+                }
                 col += 1;
             }
             tokens.push(Token {
                 kind: TokenKind::LineComment,
-                text: src[start..i].to_string(),
                 line: start_line,
                 col: start_col,
                 start,
@@ -592,6 +683,9 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     i += 1;
                     line += 1;
                     col = 1;
+                } else if bytes[i] < 0x80 {
+                    i += 1;
+                    col += 1;
                 } else {
                     let ch_len = src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
                     i += ch_len;
@@ -600,7 +694,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             }
             tokens.push(Token {
                 kind: TokenKind::BlockComment,
-                text: src[start..i].to_string(),
                 line: start_line,
                 col: start_col,
                 start,
@@ -619,7 +712,15 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             let mut found = false;
             while j < n && bytes[j] != b'\n' {
                 if bytes[j] == b'\\' {
-                    j += 2;
+                    j += 1;
+                    if j < n && bytes[j] != b'\n' {
+                        let ch_len = if bytes[j] < 0x80 {
+                            1
+                        } else {
+                            src[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+                        };
+                        j += ch_len;
+                    }
                     continue;
                 }
                 if bytes[j] == b'[' {
@@ -631,15 +732,17 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
                     found = true;
                     break;
                 }
-                let ch_len = src[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
-                j += ch_len;
+                if bytes[j] < 0x80 {
+                    j += 1;
+                } else {
+                    let ch_len = src[j..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+                    j += ch_len;
+                }
             }
             if found {
-                let text = src[start..j].to_string();
-                let chars = text.chars().count();
+                let chars = src[start..j].chars().count();
                 tokens.push(Token {
                     kind: TokenKind::RegexLiteral,
-                    text,
                     line: start_line,
                     col: start_col,
                     start,
@@ -696,7 +799,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             }
             tokens.push(Token {
                 kind: TokenKind::Number,
-                text: src[start..i].to_string(),
                 line: start_line,
                 col: start_col,
                 start,
@@ -716,11 +818,9 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             }
             if j < n && bytes[j] == b'`' {
                 j += 1;
-                let text = src[start..j].to_string();
-                let chars = text.chars().count();
+                let chars = src[start..j].chars().count();
                 tokens.push(Token {
                     kind: TokenKind::Ident,
-                    text,
                     line: start_line,
                     col: start_col,
                     start,
@@ -745,7 +845,6 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
             }
             tokens.push(Token {
                 kind: TokenKind::Ident,
-                text: src[start..i].to_string(),
                 line: start_line,
                 col: start_col,
                 start,
@@ -755,11 +854,13 @@ pub fn lex_swift(src: &str) -> Vec<Token> {
         }
 
         // Punctuation / operator (single UTF-8 char)
-        let ch = src[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
+        let ch_len = if b < 0x80 {
+            1
+        } else {
+            src[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+        };
         tokens.push(Token {
             kind: TokenKind::Punct,
-            text: ch.to_string(),
             line,
             col,
             start: i,
@@ -783,13 +884,13 @@ mod tests {
         let comments: Vec<&str> = toks
             .iter()
             .filter(|t| matches!(t.kind, TokenKind::LineComment | TokenKind::BlockComment))
-            .map(|t| t.text.as_str())
+            .map(|t| t.text(src))
             .collect();
         assert_eq!(comments, vec!["/* a /* b */ c */", "// note"]);
         let regexes: Vec<&str> = toks
             .iter()
             .filter(|t| t.kind == TokenKind::RegexLiteral)
-            .map(|t| t.text.as_str())
+            .map(|t| t.text(src))
             .collect();
         assert_eq!(regexes, vec!["/\"[^\"]*\"|\\/\\/.*/"]);
     }
@@ -801,13 +902,13 @@ mod tests {
         let nums: Vec<&str> = toks
             .iter()
             .filter(|t| t.kind == TokenKind::Number)
-            .map(|t| t.text.as_str())
+            .map(|t| t.text(src))
             .collect();
         assert_eq!(nums, vec!["1"]);
         let segs: Vec<&str> = toks
             .iter()
             .filter(|t| t.kind == TokenKind::StringSegment)
-            .map(|t| t.text.as_str())
+            .map(|t| t.text(src))
             .collect();
         assert!(segs.contains(&"hello "));
         assert!(segs.contains(&"nested "));
@@ -835,5 +936,25 @@ mod tests {
             .is_suppressed(3, "swift/any-view", Category::Swift));
         assert_eq!(file.suppressions.forbidden_markers.len(), 1);
         assert_eq!(file.suppressions.forbidden_markers[0].line, 4);
+    }
+
+    #[test]
+    fn line_and_code_line_slicing_matches_str_lines() {
+        let src = "let a = 1 // hi\r\n/* block\ncomment */ let b = 2\n";
+        let file = SwiftFile::from_source(
+            PathBuf::from("t.swift"),
+            "t.swift".to_string(),
+            src.to_string(),
+            &[],
+            &[],
+        );
+        let expected_lines: Vec<&str> = src.lines().collect();
+        assert_eq!(file.line_count(), expected_lines.len());
+        assert_eq!(file.lines_iter().collect::<Vec<_>>(), expected_lines);
+        assert_eq!(file.line(0), "let a = 1 // hi");
+        assert_eq!(file.code_line(0).trim_end(), "let a = 1");
+        assert_eq!(file.code_line(1).trim(), "");
+        assert_eq!(file.code_line(2).trim(), "let b = 2");
+        assert_eq!(file.code_line(99), "");
     }
 }

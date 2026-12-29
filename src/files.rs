@@ -55,9 +55,11 @@ pub fn discover_swift_files(root: &Path, dirs: &[String], exclude: &GlobSet) -> 
                 }
                 let rel = rel_string(p, root);
                 if e.file_type().is_dir() {
-                    let rel_dir = format!("{}/", rel);
-                    if exclude.is_match(&rel) || exclude.is_match(&rel_dir) {
-                        return false;
+                    if !exclude.is_empty() {
+                        let rel_dir = format!("{}/", rel);
+                        if exclude.is_match(&rel) || exclude.is_match(&rel_dir) {
+                            return false;
+                        }
                     }
                     if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
                         if matches!(
@@ -94,10 +96,12 @@ pub fn discover_swift_files(root: &Path, dirs: &[String], exclude: &GlobSet) -> 
 }
 
 pub fn rel_string(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    let s = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    if s.contains('\\') {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
 }
 
 pub fn load_swift_files_parallel(
@@ -125,7 +129,10 @@ pub fn file_matches_dir_or_glob(rel_path: &str, patterns: &[String], globs: &Glo
         if trimmed == "." {
             return true;
         }
-        if rel_path == trimmed || rel_path.starts_with(&format!("{}/", trimmed)) {
+        if rel_path == trimmed
+            || (rel_path.starts_with(trimmed)
+                && rel_path.as_bytes().get(trimmed.len()) == Some(&b'/'))
+        {
             return true;
         }
     }
