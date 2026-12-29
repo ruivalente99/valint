@@ -102,7 +102,7 @@ Tests and examples:
 
 6. **Update documentation**:
    - Add the rule to the Rules Reference table in [README.md](README.md).
-   - Add an entry under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
+   - `CHANGELOG.md` is updated automatically by `release-please` from your Conventional Commit message.
 
 ## Quality Gates
 
@@ -133,13 +133,21 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 - `test(<scope>): ...` — test additions or updates
 - `chore(<scope>): ...` — tooling, CI, or dependency maintenance
 
+### Automated Releases
+
+Releases are automated via **release-please** (configured in `release-please-config.json` and `.release-please-manifest.json`):
+
+- Every push to `main` runs `release-please`, which opens/updates a Release PR with the next SemVer version bump, updated `Cargo.toml`/`Cargo.lock` (plus marked snippets in `README.md` and `src/lib.rs`), and an auto-generated `CHANGELOG.md`.
+- Bump rules while `< 1.0.0` (`bump-minor-pre-major: true`): `fix:` / `perf:` bump **patch**, `feat:` / `feat!:` bump **minor**. Use a `Release-As: X.Y.Z` commit footer to force a specific version (e.g. `1.0.0`).
+- Merging the Release PR automatically creates the `vX.Y.Z` tag and GitHub Release, compiles prebuilt binaries for all 4 platforms with `SHA256SUMS.txt`, uploads them to the release, and publishes to crates.io when `CARGO_REGISTRY_TOKEN` is configured.
+
 ### Pull Request Checklist
 
 - [ ] Code builds cleanly with and without the default `cli` feature
 - [ ] All quality gates pass (`fmt`, `clippy`, `test`, `--no-default-features --lib`, `test --doc`, `doc --no-deps`, `build --examples`)
 - [ ] New or changed rules include positive, negative, and suppression tests
 - [ ] False-positive risks are considered and documented
-- [ ] `README.md` and `CHANGELOG.md` are updated for user-facing changes
+- [ ] `README.md` is updated for user-facing changes (and commit messages follow Conventional Commits for automated `CHANGELOG.md` generation)
 - [ ] Changes stay focused and follow existing repository conventions
 
 ## Code of Conduct

@@ -12,7 +12,7 @@ readme = "README.md"
 rust-version = "1.82"
 keywords = ["swift", "linter", "ios", "xcode", "i18n"]
 categories = ["development-tools", "command-line-utilities"]
-exclude = [".github/*"]
+exclude = [".github/*", "release-please-config.json", ".release-please-manifest.json"]
 
 [features]
 default = ["cli"]

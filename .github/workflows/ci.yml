@@ -33,4 +33,4 @@ jobs:
       - name: Build examples
         run: cargo build --examples
       - name: Release build
-        run: cargo build --release
+        run: cargo build --release --locked

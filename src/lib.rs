@@ -13,10 +13,12 @@
 //! Library consumers that do not need the command-line executable can disable
 //! default features for minimal dependencies:
 //!
+//! <!-- x-release-please-start-version -->
 //! ```toml
 //! [dependencies]
-//! valint = { version = "0.4", default-features = false }
+//! valint = { version = "0.4.0", default-features = false }
 //! ```
+//! <!-- x-release-please-end -->
 //!
 //! # Quickstart
 //!

@@ -79,10 +79,12 @@ valint --version
 
 Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-only dependencies (`clap`, `cliclack`, `console`, `ctrlc`, `flate2`, `ratatui`, `sha2`, `tar`, `ureq`):
 
+<!-- x-release-please-start-version -->
 ```toml
 [dependencies]
-valint = { version = "0.4", default-features = false }
+valint = { version = "0.4.0", default-features = false }
 ```
+<!-- x-release-please-end -->
 
 ## Quickstart
 

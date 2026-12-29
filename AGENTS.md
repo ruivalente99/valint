@@ -29,6 +29,7 @@ High-signal engineering guide for AI coding agents working on **valint** — a f
 | `tests/cli_config.rs` | `config_ops` comment-preserving edit/recommendation tests and `valint config` CLI tests |
 | `tests/library_api.rs` | Crate-root re-exports, `ValintEngine`, `ALL_RULES`, and formatter tests |
 | `assets/` | Brand SVGs (`icon.svg`, `banner.svg`) |
+| `release-please-config.json`, `.release-please-manifest.json` | Automated SemVer & `CHANGELOG.md` release config (`release-please`) |
 | `.github/` | CI/Release workflows, issue forms, PR template, Dependabot config |
 
 ## Non-Negotiable Invariants
@@ -67,7 +68,7 @@ Run every relevant check before finishing:
 2. Add config fields with `#[serde(default)]` + defaults in `src/config.rs` (if configurable), and validate regexes/bounds/paths in `validate_config`.
 3. Implement detection in `src/checkers/<category>.rs`, checking `config.severity_for(rule_id, category)` and `file.suppressions.is_suppressed(line, rule_id, category)`.
 4. Add positive, negative, and suppression tests in `tests/integration.rs`.
-5. Update the Rules Reference table in `README.md` and add a note under `## [Unreleased]` in `CHANGELOG.md`.
+5. Update the Rules Reference table in `README.md` (use a Conventional Commit message — `CHANGELOG.md` is generated automatically by `release-please`).
 
 ### Adding or Modifying a Checker Category
 
