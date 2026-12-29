@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 - `ValintEngine::check_source` for fast in-memory linting of Swift source buffers without touching the filesystem.
 - SARIF 2.1.0 output format (`--format sarif`) with rule metadata populated from `ALL_RULES`, plus inline hint rendering (`  hint: ...`) in `--format cli` output.

@@ -81,7 +81,7 @@ Add `valint` to your `Cargo.toml` with default features disabled to skip CLI-onl
 
 ```toml
 [dependencies]
-valint = { version = "0.2", default-features = false }
+valint = { version = "0.3", default-features = false }
 ```
 
 ## Quickstart
@@ -104,7 +104,7 @@ __   ____ _ | (_)_ __ | |_
  \ V / (_| || | | | | | |_
   \_/ \__,_||_|_|_| |_|\__|
 
-┌  valint v0.2.0 — Interactive setup wizard
+┌  valint v0.3.0 — Interactive setup wizard
 │
 ◇  Detected project ──────────────────────────────────────╮
 │                                                         │
